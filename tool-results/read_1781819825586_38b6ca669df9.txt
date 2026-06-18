@@ -1,0 +1,308 @@
+     1→---
+     2→Task ID: game-update-v3
+     3→Agent: Super Z (main agent)
+     4→Task: Implement major Trap Quest game update with: centered canvas, fixed impossible levels, instant-stop on key release, removed life system + restart button, hunter (Jäger) on time-out that drops player 1 level back on catch, skins shop with special abilities, clear boss-hint before boss levels, escalating boss levels every 10 levels.
+     5→
+     6→Work Log:
+     7→- Read all current game files (GameCanvas.tsx, engine.ts, levels.ts, types.ts, storage.ts, renderer.ts, page.tsx, MainMenu.tsx, Modals.tsx, audio.ts, achievements.ts, Dashboard.tsx, HowToPlay.tsx, LevelSelect.tsx)
+     8→- Updated types.ts: Added HunterEntity, BossEntity, BossTier, SkinDef interfaces. Added coinBalance, unlockedSkins, selectedSkin to GameStats. Added skinId to PlayerState. Added 'shop' to GamePhase.
+     9→- Created skins.ts: 9 skins (Bauer, Ritter, Magnetiseur, Phantom, Sprinter, Sprungakrobat, Jäger-Schreck, Kaufmann, Phönix) with prices 0-300 coins and special abilities.
+    10→- Updated storage.ts: New KEY_STATS_V2 with migration support. Added purchaseSkin() and equipSkin() helpers. Difficulty multipliers no longer use livesStart (infinite retries).
+    11→- Updated levels.ts: Stricter trap spacing rules (TRAP_GAP_RULES) to prevent impossible levels. Stricter decoration clearance (2 tiles vs 1). Added isBossLevel flag and bossTier for levels 10, 20, ..., 90. Added BOSS_NAMES dictionary. Boss levels get fewer standard traps (boss IS the obstacle). Boss hint warnings on levels 8, 18, 28, ..., 88. Added isBossIndex() helper.
+    12→- Updated engine.ts: Removed lives counter logic. Infinite retries via respawnAtCheckpoint(). Added HunterEntity spawn when time runs out. Hunter chases player at 110px/s (player max 220, so escapable). On catch: dropBackPending = true, caller loads previous level. Added BossEntity with 9-tier escalating attacks: T1=projectiles, T2=+falling blocks, T3=+slime minions, T4=+laser sweep, T5=+enrage under 30% HP, T6=+hunter summon, T7=+stomp shockwave, T8=+bullet hell, T9=everything. Player can damage boss by jumping on top (bounces player). INSTANT STOP: when no direction key pressed (except on ice), vx = 0 immediately. Skins apply start bonuses (shield, slowmo, magnet, speed, double jump). Hunter slow factor from skin (hunterSlow).
+    13→- Updated renderer.ts: Import getSkin from skins. Player renderer uses skin.color and skin.hatColor. Added renderHunter() — dark hooded figure with red eyes, skull face, scythe, pulsing red aura. Added renderBoss() — large creature with body hue by tier, multiple eyes, mouth with teeth, HP bar, tier badge. Updated renderHUD: removed lives display, replaced with coin count. Added hunter warning countdown "⚠ JÄGER ERSCHEINT IN X SEKUNDEN!". Added active hunter warning "JÄGER IST UNTERWEGS — LAUF!". Boss level shows red [BOSS T#] tag in HUD.
+    14→- Created Shop.tsx: Full shop UI with skin previews (SVG pixel art), price/affordability logic, purchase + equip actions, success/error flash messages.
+    15→- Updated GameCanvas.tsx: Centered canvas vertically (justifyContent: 'center'). Removed restart button from toolbar (kept in pause overlay for safety). Added dropBackFlash UI event when hunter catches player (1.6s red overlay with "JÄGER HAT DICH! — Ein Level zurück"). Passes selectedSkin to engine. Added nextIsBoss banner at top of canvas. Updated pause overlay instructions to explain hunter mechanic. Added onDropBack callback prop.
+    16→- Updated MainMenu.tsx: Added 🛒 SKIN SHOP button with coin balance display. Updated Props interface (onShop, coinBalance).
+    17→- Updated page.tsx: Added 'shop' phase routing. Imported Shop component. Added handleDropBack callback for hunter catches (shows toast). Fixed SSR hydration: start with DEFAULT_STATS/DEFAULT_SETTINGS, hydrate from localStorage in useEffect.
+    18→- Updated LevelSelect.tsx: Added boss level markers (👹 emoji on levels 10, 20, ..., 90). Red background and border for boss level buttons. Tooltip shows "👑 BOSS (Tier #)" for boss levels.
+    19→- Updated HowToPlay.tsx: Added sections for JÄGER (time-out), BOSS-LEVEL, SKINS & SHOP. Updated ZIEL section to mention infinite retries. Updated POWER-UPS descriptions.
+    20→- Updated Dashboard.tsx: Added equipped skin display card. Replaced "DURCHGESPIELT" stat with "🪙 MÜNZ-GUTHABEN" stat.
+    21→
+    22→Stage Summary:
+    23→- All 8 requested features implemented and tested:
+    24→  1. ✓ Game centered vertically (canvas no longer at top edge)
+    25→  2. ✓ Impossible levels fixed (stricter trap gap rules: 3-6 tiles minimum between traps)
+    26→  3. ✓ Instant stop on direction key release (vx = 0 immediately, except on ice)
+    27→  4. ✓ Life system removed + restart button removed from toolbar (infinite retries)
+    28→  5. ✓ Hunter (Jäger) spawns on time-out, chases player, drops 1 level back on catch
+    29→  6. ✓ "JÄGER ERSCHEINT IN X SEKUNDEN" countdown warning shown in last 5 seconds
+    30→  7. ✓ Skins shop with 9 purchasable skins, each with special abilities
+    31→  8. ✓ Drop-back hint event shown when hunter catches player (red flash overlay)
+    32→  9. ✓ Clear "⚠ NÄCHSTES LEVEL: BOSS!" hint shown before boss levels
+    33→  10. ✓ Boss levels every 10 levels (10, 20, ..., 90) with escalating features (9 tiers)
+    34→- Auto-adaptive canvas sizing already present (handles desktop/mobile-portrait/mobile-landscape)
+    35→- Fullscreen button on all devices (was already there from previous session)
+    36→- All Agent Browser tests pass: main menu, shop (purchase + equip), boss level loading, boss warning display, level select with boss markers, gameplay canvas centered
+    37→
+    38→---
+    39→Task ID: game-update-v4
+    40→Agent: Super Z (main agent)
+    41→Task: Adjust achievements for new features, fix hunter being too hard (mirror-jumping), spawn hunter at player-start side, convert Level-Select to read-only progress view, remove death stats from dashboard, fix coin symbol not displaying.
+    42→
+    43→Work Log:
+    44→- Read current state of all affected files (types.ts, storage.ts, achievements.ts, engine.ts, renderer.ts, GameCanvas.tsx, Shop.tsx, Dashboard.tsx, LevelSelect.tsx, MainMenu.tsx, HowToPlay.tsx, page.tsx).
+    45→- Updated types.ts: Added HunterEntity.jumpCooldown + spawnSide fields. Added GameStats.hunterEncounters / hunterEscapes / dropBacks / skinsPurchased.
+    46→- Updated storage.ts: Added 4 new fields to DEFAULT_STATS + migration in loadStats() for backward compat with existing save games.
+    47→- Rewrote achievements.ts: Removed first_death, no_death_5, death_10, death_100. Added hunter_first, hunter_escape, hunter_caught, hunter_survivor, boss_reached, boss_t5, coin_save_300, shop_first, shop_collector, skin_equipped. Total: 24 achievements (was 22).
+    48→- Updated engine.ts hunter logic:
+    49→  * Hunter now spawns BEHIND the player (at level.playerStart.x side, slightly behind current player.x) so it chases from behind, NOT from the goal side.
+    50→  * Hunter no longer mirrors the player's jumps. Smart-jump system: only jumps when (a) player is significantly higher AND there's a wall ahead, or (b) there's a one-way platform above and player is higher.
+    51→  * Added jumpCooldown (1.0s after each jump, 1.5s grace period after spawn, 1.2s after a shield save) so the hunter can't bounce constantly.
+    52→  * Reduced base speed from 110 → 90 px/s (player walk is 220, so player can always outrun).
+    53→  * Updated boss tier-6+ hunter summon to also spawn at player-start side.
+    54→- Updated renderer.ts: Replaced 🪙 emoji in canvas HUD with a drawn coin icon (circle + highlight + bar) since canvas doesn't reliably render the 🪙 ZWJ emoji.
+    55→- Updated GameCanvas.tsx:
+    56→  * Removed onDeath logic that incremented totalDeaths/levelDeaths and unlocked death achievements.
+    57→  * onHunterSpawn now increments hunterEncounters + unlocks hunter_first achievement.
+    58→  * onHunterCatch now increments dropBacks + unlocks hunter_caught / hunter_survivor achievements.
+    59→  * onLevelComplete now tracks hunterEscapes (when level finished while hunter active) + unlocks hunter_escape, boss_reached, boss_t5, coin_save_300, skin_equipped achievements.
+    60→- Updated Shop.tsx:
+    61→  * Added onAchievement prop.
+    62→  * Tracks skinsPurchased on each purchase.
+    63→  * Unlocks shop_first / shop_collector / skin_equipped achievements.
+    64→  * Replaced 🪙 emoji with inline SVG coin icon (more reliable cross-platform/cross-browser).
+    65→- Updated page.tsx to pass onAchievement to Shop.
+    66→- Updated Dashboard.tsx:
+    67→  * Removed death-related stats: totalDeaths, avgDeathsPerLevel, survivalRate, "Schwierigste Level" section.
+    68→  * Added hunter/shop stats: hunterEncounters, hunterEscapes, dropBacks, hunterCatchRate, skinsPurchased.
+    69→  * Achievement count now uses ACHIEVEMENTS.length dynamically (no more hardcoded "22").
+    70→  * Replaced 🪙 emoji in stat card with SVG coin icon.
+    71→- Converted LevelSelect.tsx from a clickable level picker to a read-only FORTSCHRITT view:
+    72→  * Level tiles are now <div>s (not <button>s) — no click handler.
+    73→  * Current level is marked "HIER" badge and highlighted with gold border.
+    74→  * Completed levels show ✓, locked levels show 🔒, boss levels still show 👹.
+    75→  * Added "▶ AKTUELLES LEVEL SPIELEN" button at bottom that starts the player at their current progress level.
+    76→  * Renamed header from "🗺 LEVEL WAHL" to "🗺 FORTSCHRITT".
+    77→- Updated MainMenu.tsx: Renamed "🗺 LEVEL WAHL" button to "🗺 FORTSCHRITT". Replaced 🪙 emoji in SKIN SHOP button with inline SVG coin icon.
+    78→- Updated HowToPlay.tsx: Changed achievement count text from "22" to "über 20". Added info about the new Fortschritt system.
+    79→- Verified: `npx tsc --noEmit` produces zero errors in src/. Dev server compiles successfully and serves the page (HTTP 200).
+    80→
+    81→Stage Summary:
+    82→- All 6 user-requested changes implemented:
+    83→  1. ✓ Achievements adjusted for new features (removed 4 death achievements, added 9 hunter/shop/boss achievements)
+    84→  2. ✓ Hunter no longer mirrors player jumps (smart-jump system + 1.0s cooldown)
+    85→  3. ✓ Hunter spawns at player-start side (chases from behind, not from the goal)
+    86→  4. ✓ Level selection converted to read-only FORTSCHRITT view (no level selection possible; only "play current level" button)
+    87→  5. ✓ Dashboard no longer shows death stats; replaced with hunter/shop stats (encounters, escapes, drop-backs, catch rate, skins purchased)
+    88→  6. ✓ Coin symbol fixed: canvas HUD now draws a coin icon (circle + highlight + bar) instead of relying on the 🪙 emoji; HTML menus use inline SVG coin icons
+    89→
+    90→---
+    91→Task ID: level-solvability-check
+    92→Agent: main
+    93→Task: User reported Level 27 has a saw blocking the path making it impossible. Asked to verify all 99 levels are solvable.
+    94→
+    95→Work Log:
+    96→- Read levels.ts, engine.ts, types.ts to understand level generation and player physics.
+    97→- Wrote scripts/check_levels.js — a JS port of the level generator + BFS solvability checker. The checker explores player positions (tile-based) with WALK (±1 tile, ±2 vertical) and JUMP (±6 horizontal, ±4 vertical) transitions, checking for solid-tile collisions and trap-rect overlaps along parabolic trajectories.
+    98→- Wrote scripts/inspect_level.js for detailed per-level debugging (prints path, traps, visualization, and tries all possible jumps from the stuck tile).
+    99→- Initial run found 63/99 levels "unsolvable" — but the checker was too conservative.
+   100→- Refined checker: moving traps use only their initial position (player can time passage); periodic traps (arrow, laser, crusher) are non-blocking; trajectory check tries multiple arc heights (2, 3, 4) since the player can vary jump strength.
+   101→- Identified the root cause of Level 27 impossibility:
+   102→  * A saw was placed at (tx=8, ty=9) where pathY[7]=12 and pathY[8]=11 — the path rises by 1 tile right at the saw.
+   103→  * When the player tries to climb from (7, 12) to (8, 11), they jump up and collide with the saw mid-jump (saw is only 2 tiles above the path).
+   104→  * I verified the math: jumping from tx=7, at t=0.109s when the player reaches tx=8, their body y=[237, 259] overlaps with the saw y=[216, 250] by 12 pixels. Collision.
+   105→- Applied fixes to src/lib/game/levels.ts:
+   106→  1. Added `safeSawPlacement(pathY, x)`: prevents placing a saw where the path rises on either side (pathY[x-1] > pathY[x] OR pathY[x+1] < pathY[x]).
+   107→  2. Added `safeJumpableHazard(pathY, x)`: prevents placing spike_up / spike_hidden / lava / tnt / falling_block where the path rises immediately after (player can't jump over if landing zone is higher).
+   108→  3. Added `safeMovingTrap(pathY, x, range)`: requires the path to be flat (within ±1 tile) across the entire patrol range of spike_moving_h / saw_moving / bouncer / spike_moving_v.
+   109→  4. Applied `safeSawPlacement` to: saw, spike_down, fake_platform, laser, crusher (all "walk-under" traps).
+   110→  5. Applied `safeJumpableHazard` to: spike_up, spike_hidden, falling_block, lava, tnt (all "jump-over" traps).
+   111→  6. Applied `safeMovingTrap` to: spike_moving_h, spike_moving_v, saw_moving, bouncer.
+   112→  7. Removed ceiling block placement (tiles[py-4][x] = T_SOLID) — these blocked necessary jump arcs.
+   113→  8. Increased decorative block clearance from 2 to 5 tiles — deco blocks now require |y - pathY[x]| > 5 so they never block jump trajectories (player jumps max ~4.67 tiles).
+   114→- Mirrored all changes in scripts/check_levels.js (JS port) and scripts/inspect_level.js (debug tool).
+   115→- Final verification: `node scripts/check_levels.js` reports 99/99 levels SOLVABLE, 0 failed.
+   116→- Level 27 specifically: now places a saw at tx=5 (pathY=13, ty=11) where the path is flat (pathY[4]=13, pathY[5]=13, pathY[6]=13) — player can walk under safely. BFS confirms solvable, reaching goal at tx=48.
+   117→- Dev server confirmed running (HTTP 200, compiles successfully).
+   118→
+   119→Stage Summary:
+   120→- All 99 levels verified solvable via BFS reachability analysis with parabolic jump trajectories.
+   121→- Level 27 fixed: saw placement now respects path-rises on either side.
+   122→- Level generator now has 3 placement-safety helpers (safeSawPlacement, safeJumpableHazard, safeMovingTrap) that prevent impossible trap configurations.
+   123→- Ceiling blocks removed entirely; deco blocks require 5-tile vertical clearance from the path.
+   124→- Two reusable scripts persisted under /home/z/my-project/scripts/:
+   125→  * check_levels.js — runs all 99 levels through the solvability checker.
+   126→  * inspect_level.js <idx> — detailed per-level inspection with visualization and jump-by-jump diagnostics.
+   127→
+   128→---
+   129→Task ID: boss-slime-nerf-and-restart-cooldown
+   130→Agent: main
+   131→Task: User reported the boss spawns too many slimes — make the boss easier. Add a "Neustart" button again, but only pressable after 60 seconds have elapsed (each time).
+   132→
+   133→Work Log:
+   134→- Read src/lib/game/engine.ts (updateBoss, bouncer trap update), src/lib/game/types.ts (TrapEntity, BossEntity), and src/components/game/GameCanvas.tsx (toolbar, pause menu, handleRestart, loadLevel).
+   135→- Identified "slimes" as the `bouncer` trap type — the boss spawns them at Tier 3+ with a 35% chance per attack, no cap, no lifetime. At higher tiers (with enraged mode attacking every ~0.5s) the arena fills up with persistent slimes.
+   136→- Applied three independent nerfs to src/lib/game/engine.ts (updateBoss + bouncer trap case):
+   137→  1. **Cap concurrent boss slimes to 3** — slimeCount counts only boss-spawned bouncers (data.bossSpawned === 1, still on-screen); spawn is skipped when at cap.
+   138→  2. **Reduce spawn probability** — 35% → 20% normal / 30% enraged (was effectively ~35% in both modes).
+   139→  3. **Give each boss slime an 8-second lifetime** — added `data: { bossSpawned: 1, lifetime: 8.0 }`. The bouncer trap update case now decrements lifetime and poofs the slime (with purple particles) when it hits zero, instead of staying forever.
+   140→- Also slightly slowed the boss attack cadence: intervalBase raised from 1.8s/1.0s to 2.2s/1.4s (normal/enraged), per-tier decrement from 0.10s to 0.08s, minimum interval from 0.5s to 0.7s. This gives the player more breathing room between attacks of ALL types (projectiles, slimes, lasers, falling blocks, etc.), not just slimes.
+   141→- Slightly slowed boss-spawned slime patrol speed from 80 to 70 px/s for easier dodging.
+   142→
+   143→- For the restart button, added state and helpers to GameCanvas.tsx:
+   144→  * `RESTART_COOLDOWN_SEC = 60` constant.
+   145→  * `restartReadyAtRef` — timestamp (ms) when restart becomes available; initialized to `now + 60s`.
+   146→  * A 500ms interval that calls `setRestartTick` to force re-renders so the countdown display updates.
+   147→  * `loadLevel()` now resets `restartReadyAtRef` to `now + 60s` — this means every fresh level load (start, drop-back, restart, next-level) starts the cooldown fresh.
+   148→  * `restartReady` and `restartSecondsLeft` derived each render for display + disabled state.
+   149→- Added the "↻ NEUSTART" button to the top toolbar (always visible during play). When on cooldown: shows `↻ Ns` countdown, disabled, dimmed colors. When ready: shows `↻ NEUSTART`, green-tinted, clickable.
+   150→- Updated the pause-menu restart button to ALSO respect the cooldown (same disabled/countdown logic), so the player can't bypass it via the pause menu.
+   151→- `handleRestart()` now simply delegates to `loadLevel()` — the cooldown reset is automatic via loadLevel.
+   152→
+   153→- Verified: `npx tsc --noEmit` reports zero errors in src/ (only unrelated pre-existing errors in skills/ and examples/ missing z-ai-web-dev-sdk). Dev server (`npx next dev`) compiles cleanly and serves the page with HTTP 200.
+   154→
+   155→Stage Summary:
+   156→- Boss slime spawning significantly reduced: capped at 3 concurrent, 20% spawn chance (30% enraged), 8s lifetime auto-despawn. Combined with slightly slower boss attack cadence (2.2s/1.4s base, 0.08s/tier, min 0.7s), the boss is now much more manageable.
+   157→- Restart button restored with 60-second cooldown: visible in the toolbar during play (and in the pause menu), disabled with a live countdown until 60s have elapsed. Every level load (including the restart itself) resets the cooldown, so the player must wait another 60s before they can restart again.
+   158→
+   159→---
+   160→Task ID: falling-block-fix
+   161→Agent: main
+   162→Task: User reported falling blocks spawn too often during boss fights, eventually walling off the arena so the player can't progress. They should have a fixed place in the level, fall only once each, and be visible from the start.
+   163→
+   164→Work Log:
+   165→- Investigated falling_block sources in src/lib/game/engine.ts, levels.ts, renderer.ts:
+   166→  * Level-placed (levels.ts case 'falling_block'): placed at y - 3 (3 tiles above path), with 4-tile min spacing, fixed position, triggers only when player is within 2 tiles horizontally AND below the block, `triggered` flag never resets, renderer draws the block at its position from level start with a blinking red warning indicator.
+   167→  * Boss-spawned (engine.ts updateBoss, Tier 2+): spawned directly above the player at y=2*TILE with `triggered: true` (no warning), 50% chance per attack, no despawn, no cap. These accumulated during long boss fights until the arena floor was walled off.
+   168→- Confirmed level-placed falling_blocks ALREADY satisfy all user requirements:
+   169→  * Fixed place: level design assigns a fixed (x, y) tile coordinate.
+   170→  * Fall only once: `triggered` flag is permanent; after the block lands on solid ground, it stays put forever and never re-triggers.
+   171→  * Visible from start: renderer draws the block from level load; plus a blinking red warning indicator below the block until it triggers.
+   172→- Root cause of complaint = the BOSS attack, not the level trap.
+   173→- Fix: removed the boss Tier 2+ falling_block attack entirely from src/lib/game/engine.ts (updateBoss). Replaced with a comment explaining why. Falling blocks now exist ONLY as level-placed traps.
+   174→- Updated src/components/game/HowToPlay.tsx boss-tier description: Tier 2 no longer says "+ fallende Blöcke", now says "+ schnellere Projektil-Salven" (matches the actual remaining Tier 2 behavior, which is just slightly faster projectile sprays as tier scales). Also clarified the Tier 3 slime line to mention the 3-slime cap and 8s lifetime added in the previous task.
+   175→- Verified: `npx tsc --noEmit` reports zero errors in src/. Dev server compiles cleanly with HTTP 200.
+   176→
+   177→Stage Summary:
+   178→- Boss no longer spawns falling blocks. The "walling off the arena" problem is fully resolved.
+   179→- Level-placed falling blocks are unchanged — they were already correct (fixed position, fall once, visible from start with warning).
+   180→- HowToPlay boss-tier list updated to match actual boss behavior (Tier 2 = faster projectiles, Tier 3 slime description includes the cap/lifetime).
+   181→
+   182→---
+   183→Task ID: boss-laser-fix
+   184→Agent: main
+   185→Task: User reported boss lasers stay permanent after appearing — making the level impassable. Wants a visible warning (particles at the spawn location) before the laser actually appears, and shorter lasers (not the entire play field).
+   186→
+   187→Work Log:
+   188→- Investigated laser trap behavior in src/lib/game/engine.ts (updateTraps case 'laser', checkTrapCollisions case 'laser'), the boss laser spawn in updateBoss (Tier 4+), and the renderer's case 'laser' in src/lib/game/renderer.ts.
+   189→- Identified three root-cause bugs in the boss-spawned laser:
+   190→  1. Spawned with `phase: 1` — instantly active, no warning.
+   191→  2. `interval: 0.1` — when the active phase ended and phase went back to 0, it took only 0.1s before re-firing. Effectively a permanent laser.
+   192→  3. `w: (lvl.widthTiles - 4) * TILE` — spanned the entire arena width.
+   193→  Level-placed lasers (in levels.ts) were already correct (5 tiles wide, phase 0 → 1 → 0 cycle with `interval` seconds between firings).
+   194→
+   195→- Added a new laser phase 2 (WARNING / charging) to the laser trap in engine.ts:
+   196→  * Emits orange sparks at both emitter points (rising upward with gravity) so the player can see where the laser will appear.
+   197→  * After `warningDuration` seconds, transitions to phase 1 (active beam).
+   198→- Boss-spawned lasers now:
+   199→  * Start in phase 2 (warning) for 1.0s.
+   200→  * Active beam (phase 1) lasts 0.5s.
+   201→  * After active ends, the laser DESPAWNS (moved offscreen to -9999, -9999) instead of cycling back to phase 0. This is gated by a `bossSpawned: 1` flag in trap data so level-placed lasers still cycle normally.
+   202→- Reduced boss laser width from `(widthTiles - 4) * TILE` (~46 tiles for a typical arena) to `10 * TILE` (10 tiles). The laser is centered on the player's position when spawned, clamped so it doesn't go past the arena walls.
+   203→- Reduced boss laser spawn chance from 0.40 to 0.30.
+   204→- Updated renderer.ts case 'laser' to render the new phase 2 warning visually:
+   205→  * Blinking dashed line preview along the future beam path (red, alpha 0.45).
+   206→  * Pulsing orange glow at both emitter points.
+   207→  * Active beam (phase 1) and idle phase (phase 0, level-placed lasers) rendering unchanged.
+   208→- Verified: `npx tsc --noEmit` reports zero errors in src/. Dev server compiles cleanly with HTTP 200.
+   209→
+   210→Stage Summary:
+   211→- Boss lasers no longer persist — each one fires exactly once and despawns.
+   212→- Each laser now has a clear 1-second warning: orange sparks rising from the emitter points + blinking dashed preview line + pulsing orange glow at the emitters.
+   213→- Boss laser length reduced from full arena width (~46 tiles) to 10 tiles, centered on the player's position when spawned.
+   214→- Spawn chance reduced from 40% to 30%.
+   215→- Level-placed lasers are unchanged (they were already correct: 5 tiles wide, proper idle/active cycle).
+   216→
+   217→---
+   218→Task ID: level-73-crusher-fix
+   219→Agent: main
+   220→Task: User reported Level 73 has a Crusher in the path with the "icicles" too low — player can't walk through. Level is unsolvable.
+   221→
+   222→Work Log:
+   223→- Inspected level 73 via scripts/inspect_level.js: crusher was at tx=31, ty=1, with pathY values around it being pathY[29]=4, pathY[30]=5, pathY[31]=5, pathY[32]=6, pathY[33]=6. The path was DROPPING 2 tiles across the crusher tile.
+   224→- The static solvability check still reported "Solvable: YES" because it treats the crusher's REST position (y=[24,72], high above) as the blocking rect — which doesn't actually overlap the player walking on the path at y=[98,120].
+   225→- Root cause: the OLD `safeSawPlacement(pathY, x)` check only requires pathY[x-1] <= pathY[x] AND pathY[x+1] >= pathY[x]. With pathY[30]=5, pathY[31]=5 (equal), pathY[32]=6 (deeper, OK), it passed — but the player still has to traverse a 2-tile descent while timing the crusher's smash, which is practically impossible.
+   226→- Added a new `safeCrusherPlacement(pathY, x)` helper in src/lib/game/levels.ts that requires the path to be EXACTLY flat (±0 tiles, not ±1) across x-2 .. x+2. This gives the player 5 tiles of flat ground centered on the crusher so they can walk through at a steady pace and time the smash easily.
+   227→- Applied `safeCrusherPlacement` to the crusher case in generateLevel (was using safeSawPlacement before).
+   228→- Mirrored the same helper + change in scripts/check_levels.js and scripts/inspect_level.js so the solver stays in sync with the generator.
+   229→- Re-inspected level 73: the crusher at tx=31 is GONE — the rng found a different valid trap (spike_down at tx=31 ty=2). Level 73 is still solvable.
+   230→- Ran scripts/check_levels.js across all 99 levels: 99/99 SOLVABLE, 0 failed.
+   231→- Verified: `npx tsc --noEmit` reports zero errors in src/. Dev server compiles cleanly with HTTP 200.
+   232→
+   233→Stage Summary:
+   234→- Level 73 crusher removed: the path drop across the crusher tile made the level practically unwinnable. With the new stricter `safeCrusherPlacement` rule, crushers will only spawn where the path is perfectly flat for 5 tiles (2 before, the crusher, 2 after), so the player can always walk through at a constant pace.
+   235→- All 99 levels verified solvable. No regressions.
+   236→- The fix is general (not Level 73-specific) — every future crusher will respect the same constraint.
+   237→
+   238→---
+   239→Task ID: boss-hunter-and-projectile-nerf
+   240→Agent: main
+   241→Task: User reported the boss seems to "own" the Jäger (it spawns at Tier 6+) which feels wrong and too hard. Also, the boss fires 3-4 projectiles per attack which is too many. Wants both fixed; projecticles could be slower.
+   242→
+   243→Work Log:
+   244→- Investigated src/lib/game/engine.ts updateBoss(): confirmed the Tier 6+ hunter spawn (20% chance per attack, with cb.onHunterSpawn() etc.) and the Tier 1+ projectile spray (numProj = min(5, 1 + tier/2), speed = 180 + tier*15, spread 0.3 rad).
+   245→- Removed the boss's Tier 6+ hunter-summon attack entirely (replaced with explanatory comment). The Hunter is now ONLY the time-out mechanic — it appears when the level timer runs out, never as a boss attack. This addresses the user's "Jäger should not be part of the boss" complaint.
+   246→- Nered the projectile spray in three ways:
+   247→  1. **Fewer projectiles**: `1 + tier/3` (was `1 + tier/2`). Cap lowered from 5 to 4.
+   248→     Result: Tier 1-2 = 1, Tier 3-5 = 2, Tier 6-8 = 3, Tier 9 = 4.
+   249→  2. **Slower speed**: `140 + tier*10` (was `180 + tier*15`). At Tier 9 max: 230 px/s (was 315 px/s) — about 27% slower.
+   250→  3. **Wider spread**: `0.45 rad` between shots (was 0.3 rad). This opens larger gaps between projectiles in a spray so the player has more room to weave through.
+   251→- Updated src/components/game/HowToPlay.tsx boss-tier list to match the actual behavior:
+   252→  * Tier 1 now says "Basis-Projektil-Salve (1 Schuss, langsam)".
+   253→  * Tier 6 changed from "kann einen Jäger rufen" to "+ 3 Projektile pro Salve" (which is what actually happens at Tier 6 under the new formula).
+   254→  * Tier 8 says "+ 3 Projektile mit breiterer Streuung" (reflecting the wider spread).
+   255→  * Tier 9 says "Finale — 4 Projektile, alles zusammen".
+   256→  * Added a "Wichtig" paragraph clarifying that the Jäger has nothing to do with the boss — it only appears on time-out.
+   257→- Verified: `npx tsc --noEmit` reports zero errors in src/. Dev server compiles cleanly with HTTP 200.
+   258→
+   259→Stage Summary:
+   260→- Boss no longer spawns the Jäger. The Jäger is now exclusively a time-out penalty, never a boss attack. This eliminates the two-front assault (boss projectiles from front + Hunter chase from behind) and makes the boss feel like a self-contained encounter.
+   261→- Boss projectile count reduced: max 4 (was 5), and the curve is gentler (1+tier/3 instead of 1+tier/2) so most tiers only see 1-2 projectiles.
+   262→- Boss projectile speed reduced ~27% at max tier, and the wider spread opens larger dodgeable gaps.
+   263→- HowToPlay updated to match the actual behavior and explicitly clarifies the Jäger's role.
+   264→
+   265→---
+   266→Task ID: victory-celebration-and-reset
+   267→Agent: main
+   268→Task: User reported nothing happens after Level 99. Wants a big celebration event with fanfare and effects, plus a "Spielstand löschen" button to restart the whole game from scratch. User also confirmed all 99 levels are playable.
+   269→
+   270→Work Log:
+   271→- Investigated existing victory flow: GameCanvas calls onVictory() at idx+1 >= TOTAL_LEVELS, which sets showVictory=true in page.tsx, which renders the existing VictoryModal in Modals.tsx. The modal already existed but was minimal: a static crown, a short stats list, a highscore save form, and two buttons (NEUE RUNDE / ZUM MENÜ). No fanfare, no effects, no reset option.
+   272→- Added `resetAllProgress()` to src/lib/game/storage.ts — wipes all `trapquest_*` localStorage keys (stats, settings, scores, progress, achievements). Returns nothing; caller must reset React state to defaults.
+   273→
+   274→- Rewrote VictoryModal in src/components/game/Modals.tsx with a full celebration package:
+   275→  * **Full-screen confetti canvas** — 120 initial confetti particles (random colored rectangles) fall from the top with rotation and gravity, getting replenished as they exit. Additional firework bursts explode at random positions every ~600-1200ms, each spawning 28 sparks in a circular pattern. Animation runs continuously via requestAnimationFrame, properly cleaned up on unmount.
+   276→  * **Pulsing rainbow backdrop overlay** — radial gold gradient with CSS `filter: hue-rotate(360deg)` animation cycling every 4s.
+   277→  * **Bouncy modal entrance** — modal scales up from 0.3 with a slight rotation using cubic-bezier overshoot easing.
+   278→  * **Animated crown** — large 👑 emoji with continuous bounce + scale animation (1.5s loop).
+   279→  * **Pulsing "VICTORY!" title** — large 28px Press Start 2P font with text-shadow that pulses between two glow intensities.
+   280→  * **Chiptune fanfare** — scheduled 7-note ascending C-major arpeggio (C5-E5-G5-C6-G5-C6-E6) using repeated audio.sfxAchievement() calls timed at each note boundary (couldn't access audio internals, so reused the existing achievement chime — sounds festive).
+   281→  * **Staggered stats reveal** — stats appear one-by-one every 350ms with a slide-in-from-left animation. Until all 5 are shown, a "⏳ ..." placeholder appears.
+   282→  * **Highscore save form** retained from original.
+   283→  * **Three action buttons**: NEUE RUNDE (primary), ZUM MENÜ (default), SPIELSTAND LÖSCHEN (danger, small).
+   284→  * **Confirmation dialog** for the reset button — appears in a separate fixed overlay with red border, explains that ALL progress will be wiped irreversibly. Two buttons: ABBRECHEN / JA, LÖSCHEN.
+   285→
+   286→- Added VictoryProps.onReset optional prop. Modal calls onReset?.() when user confirms reset.
+   287→- Added `handleResetProgress()` callback in src/app/page.tsx — calls resetAllProgress(), then setStats(DEFAULT_STATS), setSettings(DEFAULT_SETTINGS), setStartLevel(0), clears all modal info, stops music, plays explosion SFX, then after 400ms restarts menu music and navigates to 'menu' phase.
+   288→- Wired `onReset={handleResetProgress}` to <VictoryModal> in page.tsx.
+   289→
+   290→- Added reset capability to Settings view (src/components/game/Settings.tsx):
+   291→  * Added optional `onResetProgress?: () => void` prop.
+   292→  * Added a new "SPIELSTAND" section at the bottom of the settings page that shows:
+   293→    - A warning panel explaining what gets wiped
+   294→    - A "SPIELSTAND LÖSCHEN" button (red, danger-styled)
+   295→    - On first click: shows inline two-button confirmation ("ABBRECHEN" / "JA, WIRKLICH LÖSCHEN")
+   296→    - On confirm: plays explosion sfx, calls onResetProgress()
+   297→- Wired `onResetProgress={handleResetProgress}` to <SettingsView> in page.tsx.
+   298→
+   299→- Verified: `npx tsc --noEmit` reports zero errors in src/. Dev server compiles cleanly with HTTP 200.
+   300→
+   301→Stage Summary:
+   302→- Level 99 victory is now a full spectacle: full-screen confetti rain + bursting fireworks (canvas-based), pulsing rainbow backdrop, bouncy modal entrance, animated bouncing crown, glowing pulsing title, staggered stat reveal, 7-note chiptune fanfare melody, and three action buttons.
+   303→- "Spielstand löschen" appears in TWO places:
+   304→  1. On the victory screen (third button, danger-styled) — natural moment to reset and start over.
+   305→  2. In the Settings view (new SPIELSTAND section at bottom) — accessible any time.
+   306→- Both reset paths require explicit confirmation via a separate dialog/inline confirm.
+   307→- Reset wipes ALL localStorage (stats, settings, highscores, progress, achievements, skins, coin balance) and reinitialises the React app to DEFAULT_STATS / DEFAULT_SETTINGS, then returns to the main menu.
+   308→

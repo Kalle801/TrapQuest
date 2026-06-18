@@ -1,0 +1,833 @@
+     1→// ===========================================================================
+     2→// TRAP QUEST - Canvas renderer (retro pixel style)
+     3→// ===========================================================================
+     4→import type { EngineState } from './engine';
+     5→import type { LevelData, TrapEntity, BonusEntity } from './types';
+     6→import { TILE } from './levels';
+     7→
+     8→// ---- Color helpers ----
+     9→function hsl(h: number, s: number, l: number, a: number = 1): string {
+    10→  return `hsla(${h}, ${s}%, ${l}%, ${a})`;
+    11→}
+    12→
+    13→// ---- Pixel-art helper: draw a rect ----
+    14→function px(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, color: string) {
+    15→  ctx.fillStyle = color;
+    16→  ctx.fillRect(Math.floor(x), Math.floor(y), Math.ceil(w), Math.ceil(h));
+    17→}
+    18→
+    19→// ---- Render the level background ----
+    20→function renderBackground(ctx: CanvasRenderingContext2D, s: EngineState, viewW: number, viewH: number) {
+    21→  const hue = s.level.bgHue;
+    22→  // Vertical gradient sky
+    23→  const grad = ctx.createLinearGradient(0, 0, 0, viewH);
+    24→  grad.addColorStop(0, hsl(hue, 60, 18));
+    25→  grad.addColorStop(0.5, hsl(hue, 55, 12));
+    26→  grad.addColorStop(1, hsl(hue, 50, 8));
+    27→  ctx.fillStyle = grad;
+    28→  ctx.fillRect(0, 0, viewW, viewH);
+    29→
+    30→  // Parallax stars/dots
+    31→  ctx.fillStyle = hsl(hue, 70, 80, 0.4);
+    32→  const starOffset = s.camX * 0.2;
+    33→  for (let i = 0; i < 40; i++) {
+    34→    const sx = ((i * 137 - starOffset) % viewW + viewW) % viewW;
+    35→    const sy = (i * 53) % viewH;
+    36→    ctx.fillRect(sx, sy, 2, 2);
+    37→  }
+    38→
+    39→  // Distant mountains (parallax)
+    40→  ctx.fillStyle = hsl(hue, 40, 10, 0.6);
+    41→  const mtnOffset = s.camX * 0.3;
+    42→  ctx.beginPath();
+    43→  ctx.moveTo(0, viewH);
+    44→  for (let i = 0; i <= 8; i++) {
+    45→    const mx = (i * viewW / 8 - mtnOffset % (viewW / 4)) ;
+    46→    const my = viewH * 0.6 + Math.sin(i * 1.7) * 60;
+    47→    ctx.lineTo(mx, my);
+    48→  }
+    49→  ctx.lineTo(viewW, viewH);
+    50→  ctx.fill();
+    51→
+    52→  // Pulse overlay on background based on danger / state
+    53→  if (s.player.shield > 0) {
+    54→    ctx.fillStyle = `rgba(0, 200, 255, ${0.06 + Math.sin(s.bgPulse * 8) * 0.04})`;
+    55→    ctx.fillRect(0, 0, viewW, viewH);
+    56→  }
+    57→  if (s.player.slowmo > 0) {
+    58→    ctx.fillStyle = `rgba(150, 100, 255, ${0.10 + Math.sin(s.bgPulse * 4) * 0.05})`;
+    59→    ctx.fillRect(0, 0, viewW, viewH);
+    60→  }
+    61→}
+    62→
+    63→// ---- Render the tile grid ----
+    64→function renderTiles(ctx: CanvasRenderingContext2D, s: EngineState) {
+    65→  const lvl = s.level;
+    66→  const startX = Math.max(0, Math.floor(s.camX / TILE));
+    67→  const endX = Math.min(lvl.widthTiles, Math.ceil((s.camX + ctx.canvas.width) / TILE));
+    68→  const startY = Math.max(0, Math.floor(s.camY / TILE));
+    69→  const endY = Math.min(lvl.heightTiles, Math.ceil((s.camY + ctx.canvas.height) / TILE));
+    70→
+    71→  for (let ty = startY; ty < endY; ty++) {
+    72→    for (let tx = startX; tx < endX; tx++) {
+    73→      const t = lvl.tiles[ty][tx];
+    74→      if (t === 0) continue;
+    75→      const x = tx * TILE - s.camX;
+    76→      const y = ty * TILE - s.camY;
+    77→      const hue = lvl.bgHue;
+    78→      switch (t) {
+    79→        case 1: { // solid
+    80→          // Dark base
+    81→          px(ctx, x, y, TILE, TILE, hsl(hue, 30, 25));
+    82→          // Top highlight
+    83→          px(ctx, x, y, TILE, 4, hsl(hue, 35, 35));
+    84→          // Brick lines
+    85→          ctx.fillStyle = hsl(hue, 25, 18);
+    86→          ctx.fillRect(x, y + TILE - 2, TILE, 2);
+    87→          ctx.fillRect(x + TILE - 2, y, 2, TILE);
+    88→          // Texture dots
+    89→          ctx.fillStyle = hsl(hue, 30, 30, 0.6);
+    90→          ctx.fillRect(x + 4, y + 8, 2, 2);
+    91→          ctx.fillRect(x + 14, y + 16, 2, 2);
+    92→          break;
+    93→        }
+    94→        case 2: { // platform
+    95→          px(ctx, x, y, TILE, 6, hsl(hue, 50, 50));
+    96→          px(ctx, x, y + 6, TILE, 2, hsl(hue, 40, 30));
+    97→          break;
+    98→        }
+    99→        case 4: { // goal - flag/portal
+   100→          // Portal frame
+   101→          px(ctx, x, y, TILE, TILE, '#1a0d2e');
+   102→          // Glowing interior
+   103→          const pulse = Math.sin(s.bgPulse * 4) * 0.3 + 0.7;
+   104→          const g = ctx.createLinearGradient(x, y, x, y + TILE);
+   105→          g.addColorStop(0, `rgba(255, 220, 80, ${pulse})`);
+   106→          g.addColorStop(1, `rgba(255, 100, 50, ${pulse * 0.8})`);
+   107→          ctx.fillStyle = g;
+   108→          ctx.fillRect(x + 3, y + 3, TILE - 6, TILE - 6);
+   109→          // Sparkles
+   110→          ctx.fillStyle = '#fff';
+   111→          ctx.fillRect(x + 6 + Math.sin(s.bgPulse * 5) * 3, y + 8, 2, 2);
+   112→          ctx.fillRect(x + TILE - 10, y + 14 + Math.cos(s.bgPulse * 4) * 2, 2, 2);
+   113→          break;
+   114→        }
+   115→        case 5: { // checkpoint - flag
+   116→          px(ctx, x, y, TILE, TILE, hsl(hue, 30, 25));
+   117→          px(ctx, x + 4, y - 2, 2, TILE + 4, '#cccccc');
+   118→          const wave = Math.sin(s.bgPulse * 6) * 2;
+   119→          ctx.fillStyle = '#33ff66';
+   120→          ctx.beginPath();
+   121→          ctx.moveTo(x + 6, y + 2);
+   122→          ctx.lineTo(x + 18 + wave, y + 6);
+   123→          ctx.lineTo(x + 6, y + 10);
+   124→          ctx.fill();
+   125→          break;
+   126→        }
+   127→      }
+   128→    }
+   129→  }
+   130→}
+   131→
+   132→// ---- Render traps ----
+   133→function renderTraps(ctx: CanvasRenderingContext2D, s: EngineState) {
+   134→  for (const tr of s.level.traps) {
+   135→    if (tr.x < -1000) continue;
+   136→    const x = tr.x - s.camX;
+   137→    const y = tr.y - s.camY;
+   138→    renderTrap(ctx, tr, x, y, s);
+   139→  }
+   140→}
+   141→
+   142→function renderTrap(ctx: CanvasRenderingContext2D, tr: TrapEntity, x: number, y: number, s: EngineState) {
+   143→  switch (tr.type) {
+   144→    case 'spike_up': {
+   145→      // Triangular spikes on ground
+   146→      ctx.fillStyle = '#ddd';
+   147→      const n = 3;
+   148→      const w = tr.w / n;
+   149→      for (let i = 0; i < n; i++) {
+   150→        ctx.beginPath();
+   151→        ctx.moveTo(x + i * w, y + tr.h);
+   152→        ctx.lineTo(x + i * w + w / 2, y + 2);
+   153→        ctx.lineTo(x + (i + 1) * w, y + tr.h);
+   154→        ctx.fill();
+   155→      }
+   156→      // Base
+   157→      px(ctx, x, y + tr.h - 3, tr.w, 3, '#888');
+   158→      break;
+   159→    }
+   160→    case 'spike_down': {
+   161→      ctx.fillStyle = '#ddd';
+   162→      const n = 3;
+   163→      const w = tr.w / n;
+   164→      for (let i = 0; i < n; i++) {
+   165→        ctx.beginPath();
+   166→        ctx.moveTo(x + i * w, y);
+   167→        ctx.lineTo(x + i * w + w / 2, y + tr.h - 2);
+   168→        ctx.lineTo(x + (i + 1) * w, y);
+   169→        ctx.fill();
+   170→      }
+   171→      px(ctx, x, y, tr.w, 3, '#888');
+   172→      break;
+   173→    }
+   174→    case 'spike_hidden': {
+   175→      // Show as ground until triggered, then spikes emerge
+   176→      const offset = tr.data?.offset ?? 0;
+   177→      if (!tr.triggered) {
+   178→        // Hidden — looks like normal ground
+   179→        px(ctx, x, y, tr.w, tr.h, hsl(s.level.bgHue, 30, 25));
+   180→        px(ctx, x, y, tr.w, 4, hsl(s.level.bgHue, 35, 35));
+   181→        // Subtle marker (only visible at very close inspection)
+   182→        px(ctx, x + tr.w / 2 - 1, y + tr.h - 6, 2, 4, 'rgba(255,0,0,0.3)');
+   183→      } else {
+   184→        // Spikes emerging
+   185→        const emergeY = y + tr.h * (1 - offset);
+   186→        ctx.fillStyle = '#ff3344';
+   187→        const n = 3;
+   188→        const w = tr.w / n;
+   189→        for (let i = 0; i < n; i++) {
+   190→          ctx.beginPath();
+   191→          ctx.moveTo(x + i * w, y + tr.h);
+   192→          ctx.lineTo(x + i * w + w / 2, emergeY + 2);
+   193→          ctx.lineTo(x + (i + 1) * w, y + tr.h);
+   194→          ctx.fill();
+   195→        }
+   196→        px(ctx, x, y + tr.h - 3, tr.w, 3, '#661122');
+   197→      }
+   198→      break;
+   199→    }
+   200→    case 'spike_moving_h':
+   201→    case 'spike_moving_v': {
+   202→      // Red spikes (more dangerous looking)
+   203→      ctx.fillStyle = '#ff5566';
+   204→      const n = 3;
+   205→      const w = tr.w / n;
+   206→      for (let i = 0; i < n; i++) {
+   207→        ctx.beginPath();
+   208→        ctx.moveTo(x + i * w, y + tr.h);
+   209→        ctx.lineTo(x + i * w + w / 2, y + 2);
+   210→        ctx.lineTo(x + (i + 1) * w, y + tr.h);
+   211→        ctx.fill();
+   212→      }
+   213→      px(ctx, x, y + tr.h - 3, tr.w, 3, '#882233');
+   214→      // Motion trail
+   215→      ctx.fillStyle = 'rgba(255, 100, 100, 0.3)';
+   216→      ctx.fillRect(x - (tr.vx ?? 0) * 0.05, y + tr.h - 4, tr.w, 1);
+   217→      break;
+   218→    }
+   219→    case 'saw':
+   220→    case 'saw_moving': {
+   221→      // Rotating saw
+   222→      const cx = x + tr.w / 2;
+   223→      const cy = y + tr.h / 2;
+   224→      const r = tr.w / 2;
+   225→      const rot = (tr.t ?? 0) * 8;
+   226→      ctx.save();
+   227→      ctx.translate(cx, cy);
+   228→      ctx.rotate(rot);
+   229→      // Saw teeth
+   230→      ctx.fillStyle = '#ccc';
+   231→      const teeth = 10;
+   232→      for (let i = 0; i < teeth; i++) {
+   233→        const a = (i / teeth) * Math.PI * 2;
+   234→        ctx.beginPath();
+   235→        ctx.moveTo(Math.cos(a) * r * 0.7, Math.sin(a) * r * 0.7);
+   236→        ctx.lineTo(Math.cos(a + 0.15) * r, Math.sin(a + 0.15) * r);
+   237→        ctx.lineTo(Math.cos(a + 0.3) * r * 0.7, Math.sin(a + 0.3) * r * 0.7);
+   238→        ctx.fill();
+   239→      }
+   240→      // Hub
+   241→      ctx.fillStyle = '#666';
+   242→      ctx.beginPath();
+   243→      ctx.arc(0, 0, r * 0.4, 0, Math.PI * 2);
+   244→      ctx.fill();
+   245→      ctx.fillStyle = '#333';
+   246→      ctx.beginPath();
+   247→      ctx.arc(0, 0, r * 0.15, 0, Math.PI * 2);
+   248→      ctx.fill();
+   249→      ctx.restore();
+   250→      break;
+   251→    }
+   252→    case 'arrow': {
+   253→      // Arrow shooter (a bow/launcher icon)
+   254→      px(ctx, x, y, tr.w, tr.h, '#4a3520');
+   255→      px(ctx, x + 4, y + 2, tr.w - 8, tr.h - 4, '#8b5a2b');
+   256→      // Bow string
+   257→      ctx.strokeStyle = '#ddd';
+   258→      ctx.lineWidth = 1;
+   259→      ctx.beginPath();
+   260→      ctx.moveTo(x + 4, y + 2);
+   261→      ctx.lineTo(x + tr.w / 2, y + tr.h / 2 + 4);
+   262→      ctx.lineTo(x + tr.w - 4, y + 2);
+   263→      ctx.stroke();
+   264→      break;
+   265→    }
+   266→    case 'falling_block': {
+   267→      // Spiky block falling
+   268→      px(ctx, x, y, tr.w, tr.h, '#553333');
+   269→      px(ctx, x, y, tr.w, 4, '#774444');
+   270→      // Spikes underneath
+   271→      ctx.fillStyle = '#ddd';
+   272→      const n = 3;
+   273→      const w = tr.w / n;
+   274→      for (let i = 0; i < n; i++) {
+   275→        ctx.beginPath();
+   276→        ctx.moveTo(x + i * w, y + tr.h);
+   277→        ctx.lineTo(x + i * w + w / 2, y + tr.h + 6);
+   278→        ctx.lineTo(x + (i + 1) * w, y + tr.h);
+   279→        ctx.fill();
+   280→      }
+   281→      // Warning indicator before trigger
+   282→      if (!tr.triggered) {
+   283→        const blink = Math.sin((tr.t ?? 0) * 8) > 0;
+   284→        if (blink) {
+   285→          ctx.fillStyle = 'rgba(255, 50, 50, 0.4)';
+   286→          ctx.fillRect(x, y + tr.h + 8, tr.w, tr.w);
+   287→        }
+   288→      }
+   289→      break;
+   290→    }
+   291→    case 'fake_platform': {
+   292→      // Looks identical to a normal platform
+   293→      px(ctx, x, y, tr.w, tr.h, hsl(s.level.bgHue, 50, 50));
+   294→      px(ctx, x, y + tr.h - 2, tr.w, 2, hsl(s.level.bgHue, 40, 30));
+   295→      // When triggered, blink
+   296→      if (tr.triggered) {
+   297→        const blink = Math.sin((tr.t ?? 0) * 30) > 0;
+   298→        if (blink) {
+   299→          ctx.fillStyle = 'rgba(255, 0, 0, 0.5)';
+   300→          ctx.fillRect(x, y, tr.w, tr.h);
+   301→        }
+   302→      }
+   303→      break;
+   304→    }
+   305→    case 'lava': {
+   306→      // Animated lava
+   307→      const t = s.bgPulse;
+   308→      const g = ctx.createLinearGradient(x, y, x, y + tr.h);
+   309→      g.addColorStop(0, '#ffaa00');
+   310→      g.addColorStop(0.5, '#ff5500');
+   311→      g.addColorStop(1, '#aa1100');
+   312→      ctx.fillStyle = g;
+   313→      ctx.fillRect(x, y, tr.w, tr.h);
+   314→      // Bubbles
+   315→      ctx.fillStyle = '#ffdd66';
+   316→      ctx.beginPath();
+   317→      ctx.arc(x + tr.w * 0.3, y + tr.h * 0.3 + Math.sin(t * 3) * 2, 2, 0, Math.PI * 2);
+   318→      ctx.fill();
+   319→      ctx.beginPath();
+   320→      ctx.arc(x + tr.w * 0.7, y + tr.h * 0.5 + Math.cos(t * 4) * 2, 3, 0, Math.PI * 2);
+   321→      ctx.fill();
+   322→      break;
+   323→    }
+   324→    case 'bouncer': {
+   325→      // Walking enemy — purple slime
+   326→      px(ctx, x, y + tr.h * 0.4, tr.w, tr.h * 0.6, '#9933cc');
+   327→      px(ctx, x + tr.w * 0.1, y + tr.h * 0.3, tr.w * 0.8, tr.h * 0.3, '#aa44dd');
+   328→      // Eyes
+   329→      px(ctx, x + tr.w * 0.25, y + tr.h * 0.5, 3, 3, '#fff');
+   330→      px(ctx, x + tr.w * 0.6, y + tr.h * 0.5, 3, 3, '#fff');
+   331→      px(ctx, x + tr.w * 0.27 + ((tr.vx ?? 0) > 0 ? 1 : 0), y + tr.h * 0.5 + 1, 1, 1, '#000');
+   332→      px(ctx, x + tr.w * 0.62 + ((tr.vx ?? 0) > 0 ? 1 : 0), y + tr.h * 0.5 + 1, 1, 1, '#000');
+   333→      // Frown
+   334→      ctx.strokeStyle = '#000';
+   335→      ctx.lineWidth = 1;
+   336→      ctx.beginPath();
+   337→      ctx.moveTo(x + tr.w * 0.35, y + tr.h * 0.75);
+   338→      ctx.lineTo(x + tr.w * 0.5, y + tr.h * 0.7);
+   339→      ctx.lineTo(x + tr.w * 0.65, y + tr.h * 0.75);
+   340→      ctx.stroke();
+   341→      break;
+   342→    }
+   343→    case 'flyer': {
+   344→      // Flying enemy — bat-like
+   345→      const flap = Math.sin((tr.t ?? 0) * 12) * 4;
+   346→      ctx.fillStyle = '#330044';
+   347→      // Body
+   348→      ctx.beginPath();
+   349→      ctx.arc(x + tr.w / 2, y + tr.h / 2, tr.w / 3, 0, Math.PI * 2);
+   350→      ctx.fill();
+   351→      // Wings
+   352→      ctx.beginPath();
+   353→      ctx.moveTo(x + tr.w / 2, y + tr.h / 2);
+   354→      ctx.lineTo(x, y + tr.h / 2 - flap);
+   355→      ctx.lineTo(x + tr.w * 0.3, y + tr.h / 2);
+   356→      ctx.fill();
+   357→      ctx.beginPath();
+   358→      ctx.moveTo(x + tr.w / 2, y + tr.h / 2);
+   359→      ctx.lineTo(x + tr.w, y + tr.h / 2 - flap);
+   360→      ctx.lineTo(x + tr.w * 0.7, y + tr.h / 2);
+   361→      ctx.fill();
+   362→      // Eyes
+   363→      px(ctx, x + tr.w * 0.4, y + tr.h * 0.4, 2, 2, '#ff0000');
+   364→      px(ctx, x + tr.w * 0.55, y + tr.h * 0.4, 2, 2, '#ff0000');
+   365→      break;
+   366→    }
+   367→    case 'laser': {
+   368→      const phase = tr.data?.phase ?? 0;
+   369→      // Emitter (always visible)
+   370→      px(ctx, x, y - 6, 6, 16, '#440044');
+   371→      px(ctx, x + tr.w - 6, y - 6, 6, 16, '#440044');
+   372→      // Laser beam when phase === 1
+   373→      if (phase === 1) {
+   374→        const intensity = Math.min(1, (tr.t ?? 0) * 4);
+   375→        ctx.fillStyle = `rgba(255, 0, 100, ${0.5 + intensity * 0.5})`;
+   376→        ctx.fillRect(x + 6, y - 2, tr.w - 12, 8);
+   377→        ctx.fillStyle = `rgba(255, 200, 200, ${intensity})`;
+   378→        ctx.fillRect(x + 6, y, tr.w - 12, 4);
+   379→      } else {
+   380→        // Warning blink before firing
+   381→        const timeToFire = (tr.data?.interval ?? 2) - (tr.t ?? 0);
+   382→        if (timeToFire < 0.5 && timeToFire > 0) {
+   383→          const blink = Math.sin((tr.t ?? 0) * 30) > 0;
+   384→          if (blink) {
+   385→            ctx.fillStyle = 'rgba(255, 100, 100, 0.3)';
+   386→            ctx.fillRect(x + 6, y, tr.w - 12, 4);
+   387→          }
+   388→        }
+   389→      }
+   390→      break;
+   391→    }
+   392→    case 'crusher': {
+   393→      // Big spiky block from ceiling
+   394→      px(ctx, x, y, tr.w, tr.h, '#444');
+   395→      px(ctx, x, y, tr.w, 4, '#666');
+   396→      px(ctx, x + 2, y + 4, tr.w - 4, tr.h - 8, '#555');
+   397→      // Spikes on bottom
+   398→      ctx.fillStyle = '#ddd';
+   399→      const n = 3;
+   400→      const w = tr.w / n;
+   401→      for (let i = 0; i < n; i++) {
+   402→        ctx.beginPath();
+   403→        ctx.moveTo(x + i * w, y + tr.h);
+   404→        ctx.lineTo(x + i * w + w / 2, y + tr.h + 6);
+   405→        ctx.lineTo(x + (i + 1) * w, y + tr.h);
+   406→        ctx.fill();
+   407→      }
+   408→      // Warning indicator on ground
+   409→      const phase = tr.data?.phase ?? 0;
+   410→      if (phase === 0) {
+   411→        const timeToSmash = (tr.data?.interval ?? 2) - (tr.t ?? 0);
+   412→        if (timeToSmash < 0.6 && timeToSmash > 0) {
+   413→          const blink = Math.sin((tr.t ?? 0) * 30) > 0;
+   414→          if (blink) {
+   415→            ctx.fillStyle = 'rgba(255, 0, 0, 0.3)';
+   416→            ctx.fillRect(x - 2, (tr.pathMaxY ?? y) - 2, tr.w + 4, 4);
+   417→          }
+   418→        }
+   419→      }
+   420→      break;
+   421→    }
+   422→    case 'tnt': {
+   423→      // TNT barrel
+   424→      px(ctx, x, y, tr.w, tr.h, '#aa2200');
+   425→      px(ctx, x, y, tr.w, 4, '#cc3300');
+   426→      px(ctx, x + 2, y + 6, tr.w - 4, 2, '#000');
+   427→      px(ctx, x + 2, y + 10, tr.w - 4, 2, '#000');
+   428→      // "TNT" label
+   429→      ctx.fillStyle = '#fff';
+   430→      ctx.font = '8px monospace';
+   431→      ctx.textAlign = 'center';
+   432→      ctx.fillText('TNT', x + tr.w / 2, y + tr.h - 4);
+   433→      // Fuse with blinking spark
+   434→      px(ctx, x + tr.w / 2 - 1, y - 4, 2, 4, '#666');
+   435→      if (tr.triggered) {
+   436→        const spark = Math.sin((tr.t ?? 0) * 30) > 0;
+   437→        if (spark) {
+   438→          px(ctx, x + tr.w / 2 - 2, y - 6, 4, 4, '#ffcc00');
+   439→          px(ctx, x + tr.w / 2 - 1, y - 5, 2, 2, '#fff');
+   440→        }
+   441→      } else {
+   442→        // Subtle indicator
+   443→        const blink = Math.sin((tr.t ?? 0) * 4) > 0;
+   444→        if (blink) {
+   445→          px(ctx, x + tr.w / 2 - 1, y - 6, 2, 2, '#ff6600');
+   446→        }
+   447→      }
+   448→      break;
+   449→    }
+   450→    case 'ice': {
+   451→      // Slippery floor — bluish translucent overlay
+   452→      px(ctx, x, y, tr.w, tr.h, 'rgba(150, 220, 255, 0.6)');
+   453→      px(ctx, x, y, tr.w, 1, 'rgba(255, 255, 255, 0.8)');
+   454→      // Sparkles
+   455→      const t = s.bgPulse;
+   456→      px(ctx, x + tr.w * 0.3, y + 1 + Math.sin(t * 5) * 0.5, 1, 1, '#fff');
+   457→      px(ctx, x + tr.w * 0.7, y + 2 + Math.cos(t * 6) * 0.5, 1, 1, '#fff');
+   458→      break;
+   459→    }
+   460→  }
+   461→}
+   462→
+   463→// ---- Render bonuses ----
+   464→function renderBonuses(ctx: CanvasRenderingContext2D, s: EngineState) {
+   465→  for (const b of s.level.bonuses) {
+   466→    if (b.collected) continue;
+   467→    b.t = (b.t ?? 0) + 0.016;
+   468→    const x = b.x - s.camX;
+   469→    const y = b.y - s.camY + Math.sin((b.t ?? 0) * 3) * 2;
+   470→    renderBonus(ctx, b, x, y);
+   471→  }
+   472→}
+   473→
+   474→function renderBonus(ctx: CanvasRenderingContext2D, b: BonusEntity, x: number, y: number) {
+   475→  switch (b.type) {
+   476→    case 'coin': {
+   477→      // Coin: yellow circle with shine
+   478→      ctx.fillStyle = '#ffcc33';
+   479→      ctx.beginPath();
+   480→      ctx.arc(x + b.w / 2, y + b.h / 2, b.w / 2, 0, Math.PI * 2);
+   481→      ctx.fill();
+   482→      ctx.fillStyle = '#ffe680';
+   483→      ctx.beginPath();
+   484→      ctx.arc(x + b.w / 2 - 2, y + b.h / 2 - 2, b.w / 4, 0, Math.PI * 2);
+   485→      ctx.fill();
+   486→      ctx.fillStyle = '#aa7700';
+   487→      ctx.fillRect(x + b.w / 2 - 1, y + b.h / 2 - 3, 2, 6);
+   488→      break;
+   489→    }
+   490→    case 'gem': {
+   491→      // Diamond shape
+   492→      ctx.fillStyle = '#33ffcc';
+   493→      ctx.beginPath();
+   494→      ctx.moveTo(x + b.w / 2, y);
+   495→      ctx.lineTo(x + b.w, y + b.h / 2);
+   496→      ctx.lineTo(x + b.w / 2, y + b.h);
+   497→      ctx.lineTo(x, y + b.h / 2);
+   498→      ctx.closePath();
+   499→      ctx.fill();
+   500→      ctx.fillStyle = '#aaffee';
+   501→      ctx.beginPath();
+   502→      ctx.moveTo(x + b.w / 2, y);
+   503→      ctx.lineTo(x + b.w * 0.75, y + b.h / 2);
+   504→      ctx.lineTo(x + b.w / 2, y + b.h / 2);
+   505→      ctx.closePath();
+   506→      ctx.fill();
+   507→      break;
+   508→    }
+   509→    case 'heart': {
+   510→      ctx.fillStyle = '#ff3366';
+   511→      ctx.beginPath();
+   512→      ctx.arc(x + b.w * 0.3, y + b.h * 0.35, b.w * 0.3, 0, Math.PI * 2);
+   513→      ctx.arc(x + b.w * 0.7, y + b.h * 0.35, b.w * 0.3, 0, Math.PI * 2);
+   514→      ctx.fill();
+   515→      ctx.beginPath();
+   516→      ctx.moveTo(x + b.w * 0.05, y + b.h * 0.45);
+   517→      ctx.lineTo(x + b.w * 0.5, y + b.h);
+   518→      ctx.lineTo(x + b.w * 0.95, y + b.h * 0.45);
+   519→      ctx.closePath();
+   520→      ctx.fill();
+   521→      ctx.fillStyle = '#ff88aa';
+   522→      ctx.beginPath();
+   523→      ctx.arc(x + b.w * 0.3, y + b.h * 0.3, b.w * 0.1, 0, Math.PI * 2);
+   524→      ctx.fill();
+   525→      break;
+   526→    }
+   527→    case 'shield': {
+   528→      // Shield shape
+   529→      ctx.fillStyle = '#00aaff';
+   530→      ctx.beginPath();
+   531→      ctx.moveTo(x + b.w / 2, y);
+   532→      ctx.lineTo(x + b.w, y + b.h * 0.2);
+   533→      ctx.lineTo(x + b.w, y + b.h * 0.6);
+   534→      ctx.lineTo(x + b.w / 2, y + b.h);
+   535→      ctx.lineTo(x, y + b.h * 0.6);
+   536→      ctx.lineTo(x, y + b.h * 0.2);
+   537→      ctx.closePath();
+   538→      ctx.fill();
+   539→      ctx.fillStyle = '#88ddff';
+   540→      ctx.fillRect(x + b.w * 0.4, y + b.h * 0.3, b.w * 0.2, b.h * 0.5);
+   541→      ctx.fillRect(x + b.w * 0.25, y + b.h * 0.45, b.w * 0.5, b.h * 0.15);
+   542→      break;
+   543→    }
+   544→    case 'slowmo': {
+   545→      // Clock icon
+   546→      ctx.fillStyle = '#9966ff';
+   547→      ctx.beginPath();
+   548→      ctx.arc(x + b.w / 2, y + b.h / 2, b.w / 2, 0, Math.PI * 2);
+   549→      ctx.fill();
+   550→      ctx.fillStyle = '#fff';
+   551→      ctx.fillRect(x + b.w / 2 - 1, y + b.h * 0.2, 2, b.h * 0.35);
+   552→      ctx.fillRect(x + b.w / 2, y + b.h / 2 - 1, b.w * 0.3, 2);
+   553→      break;
+   554→    }
+   555→    case 'doublejump': {
+   556→      // Up arrows
+   557→      ctx.fillStyle = '#66ff99';
+   558→      ctx.beginPath();
+   559→      ctx.moveTo(x + b.w / 2, y);
+   560→      ctx.lineTo(x + b.w, y + b.h / 2);
+   561→      ctx.lineTo(x + b.w * 0.7, y + b.h / 2);
+   562→      ctx.lineTo(x + b.w * 0.7, y + b.h);
+   563→      ctx.lineTo(x + b.w * 0.3, y + b.h);
+   564→      ctx.lineTo(x + b.w * 0.3, y + b.h / 2);
+   565→      ctx.lineTo(x, y + b.h / 2);
+   566→      ctx.closePath();
+   567→      ctx.fill();
+   568→      break;
+   569→    }
+   570→    case 'speed': {
+   571→      // Lightning bolt
+   572→      ctx.fillStyle = '#ffaa33';
+   573→      ctx.beginPath();
+   574→      ctx.moveTo(x + b.w * 0.6, y);
+   575→      ctx.lineTo(x + b.w * 0.2, y + b.h * 0.5);
+   576→      ctx.lineTo(x + b.w * 0.45, y + b.h * 0.5);
+   577→      ctx.lineTo(x + b.w * 0.3, y + b.h);
+   578→      ctx.lineTo(x + b.w * 0.8, y + b.h * 0.4);
+   579→      ctx.lineTo(x + b.w * 0.55, y + b.h * 0.4);
+   580→      ctx.closePath();
+   581→      ctx.fill();
+   582→      break;
+   583→    }
+   584→    case 'magnet': {
+   585→      // Horseshoe magnet
+   586→      ctx.strokeStyle = '#ff3399';
+   587→      ctx.lineWidth = 3;
+   588→      ctx.beginPath();
+   589→      ctx.arc(x + b.w / 2, y + b.h / 2, b.w * 0.35, Math.PI, 0);
+   590→      ctx.stroke();
+   591→      ctx.fillStyle = '#ff3399';
+   592→      ctx.fillRect(x + b.w * 0.15, y + b.h * 0.45, 3, b.h * 0.4);
+   593→      ctx.fillRect(x + b.w * 0.7, y + b.h * 0.45, 3, b.h * 0.4);
+   594→      ctx.fillStyle = '#fff';
+   595→      ctx.fillRect(x + b.w * 0.13, y + b.h * 0.8, 5, 3);
+   596→      ctx.fillRect(x + b.w * 0.68, y + b.h * 0.8, 5, 3);
+   597→      break;
+   598→    }
+   599→    case 'key': {
+   600→      ctx.fillStyle = '#ffdd33';
+   601→      ctx.beginPath();
+   602→      ctx.arc(x + b.w * 0.3, y + b.h / 2, b.w * 0.3, 0, Math.PI * 2);
+   603→      ctx.fill();
+   604→      ctx.fillRect(x + b.w * 0.4, y + b.h * 0.4, b.w * 0.6, b.h * 0.2);
+   605→      ctx.fillRect(x + b.w * 0.8, y + b.h * 0.4, b.h * 0.15, b.h * 0.4);
+   606→      ctx.fillStyle = '#aa8800';
+   607→      ctx.beginPath();
+   608→      ctx.arc(x + b.w * 0.3, y + b.h / 2, b.w * 0.15, 0, Math.PI * 2);
+   609→      ctx.fill();
+   610→      break;
+   611→    }
+   612→  }
+   613→}
+   614→
+   615→// ---- Render player ----
+   616→function renderPlayer(ctx: CanvasRenderingContext2D, s: EngineState, playerColor: string) {
+   617→  const p = s.player;
+   618→  const x = p.x - s.camX;
+   619→  const y = p.y - s.camY;
+   620→
+   621→  if (!p.alive) {
+   622→    // Death animation: spin and fade
+   623→    const t = Math.min(1, p.deathT / 0.8);
+   624→    ctx.save();
+   625→    ctx.translate(x + p.w / 2, y + p.h / 2);
+   626→    ctx.rotate(t * Math.PI * 4);
+   627→    ctx.globalAlpha = 1 - t;
+   628→    ctx.fillStyle = '#ff3344';
+   629→    ctx.fillRect(-p.w / 2, -p.h / 2, p.w, p.h);
+   630→    ctx.restore();
+   631→    return;
+   632→  }
+   633→
+   634→  // Flicker when invincible
+   635→  if (p.invincible > 0 && Math.floor(p.invincible * 20) % 2 === 0) {
+   636→    return;
+   637→  }
+   638→
+   639→  // Shield aura
+   640→  if (p.shield > 0) {
+   641→    ctx.fillStyle = `rgba(0, 200, 255, ${0.2 + Math.sin(s.bgPulse * 8) * 0.1})`;
+   642→    ctx.beginPath();
+   643→    ctx.arc(x + p.w / 2, y + p.h / 2, p.w * 0.9, 0, Math.PI * 2);
+   644→    ctx.fill();
+   645→  }
+   646→  // Speed boost trail
+   647→  if (p.speedBoost > 0 && Math.abs(p.vx) > 50) {
+   648→    ctx.fillStyle = 'rgba(255, 170, 51, 0.4)';
+   649→    for (let i = 1; i <= 3; i++) {
+   650→      ctx.fillRect(x - p.vx * 0.012 * i, y + 2, p.w, p.h - 4);
+   651→    }
+   652→  }
+   653→  // Magnet aura
+   654→  if (p.magnet > 0) {
+   655→    ctx.strokeStyle = `rgba(255, 102, 255, ${0.4 + Math.sin(s.bgPulse * 6) * 0.2})`;
+   656→    ctx.lineWidth = 1;
+   657→    ctx.beginPath();
+   658→    ctx.arc(x + p.w / 2, y + p.h / 2, p.w * 2.5, 0, Math.PI * 2);
+   659→    ctx.stroke();
+   660→  }
+   661→
+   662→  // Body (retro character: square head + body)
+   663→  // Body
+   664→  px(ctx, x + 2, y + 10, p.w - 4, p.h - 10, playerColor);
+   665→  // Head
+   666→  px(ctx, x + 3, y, p.w - 6, 10, '#ffcc99');
+   667→  // Hat / hair
+   668→  px(ctx, x + 2, y - 1, p.w - 4, 3, '#332211');
+   669→  // Eye
+   670→  px(ctx, p.facing > 0 ? x + p.w - 6 : x + 4, y + 4, 2, 2, '#000');
+   671→  // Legs (animated when moving)
+   672→  const walking = Math.abs(p.vx) > 30 && p.onGround;
+   673→  const legPhase = Math.floor((s.bgPulse * 10) % 2);
+   674→  if (walking) {
+   675→    if (legPhase === 0) {
+   676→      px(ctx, x + 3, y + p.h - 4, 5, 4, '#222');
+   677→      px(ctx, x + p.w - 8, y + p.h - 2, 5, 2, '#222');
+   678→    } else {
+   679→      px(ctx, x + 3, y + p.h - 2, 5, 2, '#222');
+   680→      px(ctx, x + p.w - 8, y + p.h - 4, 5, 4, '#222');
+   681→    }
+   682→  } else {
+   683→    px(ctx, x + 3, y + p.h - 4, 5, 4, '#222');
+   684→    px(ctx, x + p.w - 8, y + p.h - 4, 5, 4, '#222');
+   685→  }
+   686→  // Belt
+   687→  px(ctx, x + 2, y + 14, p.w - 4, 2, '#332211');
+   688→}
+   689→
+   690→// ---- Render particles ----
+   691→function renderParticles(ctx: CanvasRenderingContext2D, s: EngineState) {
+   692→  for (const p of s.particles) {
+   693→    const x = p.x - s.camX;
+   694→    const y = p.y - s.camY;
+   695→    const a = p.life / p.maxLife;
+   696→    ctx.globalAlpha = Math.max(0, Math.min(1, a));
+   697→    ctx.fillStyle = p.color;
+   698→    ctx.fillRect(x, y, p.size, p.size);
+   699→  }
+   700→  ctx.globalAlpha = 1;
+   701→}
+   702→
+   703→// ---- Render HUD inside canvas (lives, score, time) ----
+   704→function renderHUD(ctx: CanvasRenderingContext2D, s: EngineState, viewW: number, timeLeft: number) {
+   705→  ctx.save();
+   706→  // Top bar background
+   707→  ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
+   708→  ctx.fillRect(0, 0, viewW, 36);
+   709→  ctx.strokeStyle = '#fff';
+   710→  ctx.lineWidth = 1;
+   711→  ctx.beginPath();
+   712→  ctx.moveTo(0, 36);
+   713→  ctx.lineTo(viewW, 36);
+   714→  ctx.stroke();
+   715→
+   716→  ctx.font = 'bold 14px "Courier New", monospace';
+   717→  ctx.textBaseline = 'middle';
+   718→
+   719→  // Level
+   720→  ctx.fillStyle = '#ffe066';
+   721→  ctx.textAlign = 'left';
+   722→  ctx.fillText(`LV ${String(s.level.index + 1).padStart(2, '0')}/99`, 8, 18);
+   723→
+   724→  // Score
+   725→  ctx.fillStyle = '#fff';
+   726→  ctx.textAlign = 'center';
+   727→  ctx.fillText(`SCORE ${s.score}`, viewW / 2, 18);
+   728→
+   729→  // Lives (hearts)
+   730→  ctx.textAlign = 'right';
+   731→  ctx.fillStyle = '#ff5577';
+   732→  let livesStr = '';
+   733→  for (let i = 0; i < Math.min(s.lives, 9); i++) livesStr += '♥';
+   734→  if (s.lives > 9) livesStr = `♥x${s.lives}`;
+   735→  if (s.lives <= 0) livesStr = '☠';
+   736→  ctx.fillText(livesStr, viewW - 8, 18);
+   737→
+   738→  // Time bar at top
+   739→  const timePct = Math.max(0, Math.min(1, timeLeft / s.level.timeLimit));
+   740→  ctx.fillStyle = 'rgba(0, 0, 0, 0.3)';
+   741→  ctx.fillRect(0, 36, viewW, 4);
+   742→  ctx.fillStyle = timePct > 0.3 ? '#33ff66' : timePct > 0.15 ? '#ffaa33' : '#ff3344';
+   743→  ctx.fillRect(0, 36, viewW * timePct, 4);
+   744→
+   745→  // Power-up indicators (right side under HUD)
+   746→  let py = 44;
+   747→  if (s.player.shield > 0) {
+   748→    ctx.fillStyle = '#00ccff';
+   749→    ctx.textAlign = 'right';
+   750→    ctx.fillText(`🛡 ${s.player.shield.toFixed(1)}s`, viewW - 8, py);
+   751→    py += 16;
+   752→  }
+   753→  if (s.player.slowmo > 0) {
+   754→    ctx.fillStyle = '#9966ff';
+   755→    ctx.textAlign = 'right';
+   756→    ctx.fillText(`◐ ${s.player.slowmo.toFixed(1)}s`, viewW - 8, py);
+   757→    py += 16;
+   758→  }
+   759→  if (s.player.speedBoost > 0) {
+   760→    ctx.fillStyle = '#ffaa33';
+   761→    ctx.textAlign = 'right';
+   762→    ctx.fillText(`⚡ ${s.player.speedBoost.toFixed(1)}s`, viewW - 8, py);
+   763→    py += 16;
+   764→  }
+   765→  if (s.player.magnet > 0) {
+   766→    ctx.fillStyle = '#ff66ff';
+   767→    ctx.textAlign = 'right';
+   768→    ctx.fillText(`🧲 ${s.player.magnet.toFixed(1)}s`, viewW - 8, py);
+   769→    py += 16;
+   770→  }
+   771→  if (s.player.maxJumps === 2) {
+   772→    ctx.fillStyle = '#66ff99';
+   773→    ctx.textAlign = 'right';
+   774→    ctx.fillText('⇧⇧ Double Jump', viewW - 8, py);
+   775→    py += 16;
+   776→  }
+   777→
+   778→  ctx.restore();
+   779→}
+   780→
+   781→// ---- Master render function ----
+   782→export function render(
+   783→  ctx: CanvasRenderingContext2D,
+   784→  s: EngineState,
+   785→  viewW: number,
+   786→  viewH: number,
+   787→  playerColor: string,
+   788→  timeLeft: number,
+   789→  showHitboxes: boolean,
+   790→) {
+   791→  // Camera shake offset
+   792→  let shakeX = 0, shakeY = 0;
+   793→  if (s.shake > 0) {
+   794→    shakeX = (Math.random() - 0.5) * s.shake;
+   795→    shakeY = (Math.random() - 0.5) * s.shake;
+   796→  }
+   797→
+   798→  ctx.save();
+   799→  ctx.translate(shakeX, shakeY);
+   800→
+   801→  renderBackground(ctx, s, viewW, viewH);
+   802→  renderTiles(ctx, s);
+   803→  renderTraps(ctx, s);
+   804→  renderBonuses(ctx, s);
+   805→  renderPlayer(ctx, s, playerColor);
+   806→  renderParticles(ctx, s);
+   807→
+   808→  ctx.restore();
+   809→
+   810→  // Flash overlay
+   811→  if (s.flash.t > 0) {
+   812→    ctx.fillStyle = s.flash.color;
+   813→    ctx.globalAlpha = Math.min(0.7, s.flash.t * 3);
+   814→    ctx.fillRect(0, 0, viewW, viewH);
+   815→    ctx.globalAlpha = 1;
+   816→  }
+   817→
+   818→  // Hitbox debug
+   819→  if (showHitboxes) {
+   820→    ctx.strokeStyle = '#ff0';
+   821→    ctx.lineWidth = 1;
+   822→    const p = s.player;
+   823→    ctx.strokeRect(p.x - s.camX, p.y - s.camY, p.w, p.h);
+   824→    for (const tr of s.level.traps) {
+   825→      if (tr.x < -1000) continue;
+   826→      ctx.strokeStyle = '#f0f';
+   827→      ctx.strokeRect(tr.x - s.camX, tr.y - s.camY, tr.w, tr.h);
+   828→    }
+   829→  }
+   830→
+   831→  renderHUD(ctx, s, viewW, timeLeft);
+   832→}
+   833→

@@ -1,0 +1,899 @@
+     1→     1→// ===========================================================================
+     2→     2→// TRAP QUEST - Game engine
+     3→     3→// Pure TS module: physics, collision, traps, bonuses, particles.
+     4→     4→// Framework-agnostic. The React component drives update() & render().
+     5→     5→// ===========================================================================
+     6→     6→import type {
+     7→     7→  LevelData, PlayerState, TrapEntity, BonusEntity, Particle,
+     8→     8→  GameSettings, Difficulty, Dir,
+     9→     9→} from './types';
+    10→    10→import { TILE } from './levels';
+    11→    11→import { audio } from './audio';
+    12→    12→import { DIFFICULTY_MULT } from './storage';
+    13→    13→
+    14→    14→// ----- Physics constants -----
+    15→    15→const GRAVITY = 1400;
+    16→    16→const MOVE_ACCEL = 2400;
+    17→    17→const MAX_SPEED_X = 220;
+    18→    18→const MAX_SPEED_X_SPRINT = 320;
+    19→    19→const FRICTION_GROUND = 1800;
+    20→    20→const FRICTION_AIR = 200;
+    21→    21→const JUMP_VEL = -560;
+    22→    22→const DOUBLE_JUMP_VEL = -480;
+    23→    23→const COYOTE_TIME = 0.10;
+    24→    24→const JUMP_BUFFER_TIME = 0.10;
+    25→    25→const ICE_FRICTION = 200;
+    26→    26→
+    27→    27→// ----- Engine state -----
+    28→    28→export interface EngineCallbacks {
+    29→    29→  onDeath?: (cause: string) => void;
+    30→    30→  onLevelComplete?: (timeSec: number, coins: number, deaths: number) => void;
+    31→    31→  onCollect?: (type: string) => void;
+    32→    32→  onAchievement?: (id: string) => void;
+    33→    33→  onPowerup?: (type: string) => void;
+    34→    34→  onLoseLife?: (livesLeft: number) => void;
+    35→    35→  onGameOver?: (score: number, level: number, deaths: number) => void;
+    36→    36→}
+    37→    37→
+    38→    38→export interface EngineState {
+    39→    39→  level: LevelData;
+    40→    40→  player: PlayerState;
+    41→    41→  particles: Particle[];
+    42→    42→  camX: number;
+    43→    43→  camY: number;
+    44→    44→  shake: number;
+    45→    45→  flash: { t: number; color: string };
+    46→    46→  timeScale: number;
+    47→    47→  levelTime: number;     // seconds elapsed in current level
+    48→    48→  lives: number;
+    49→    49→  score: number;
+    50→    50→  coinsThisLevel: number;
+    51→    51→  deathsThisLevel: number;
+    52→    52→  invincibleFrames: number;
+    53→    53→  completed: boolean;
+    54→    54→  failed: boolean;
+    55→    55→  bgPulse: number;
+    56→    56→  checkpoints: { x: number; y: number }[];
+    57→    57→}
+    58→    58→
+    59→    59→export interface InputState {
+    60→    60→  left: boolean;
+    61→    61→  right: boolean;
+    62→    62→  up: boolean;
+    63→    63→  down: boolean;
+    64→    64→  jump: boolean;     // current pressed (for buffer)
+    65→    65→  jumpPressed: boolean; // edge this frame
+    66→    66→  sprint: boolean;
+    67→    67→}
+    68→    68→
+    69→    69→function makePlayer(level: LevelData): PlayerState {
+    70→    70→  return {
+    71→    71→    x: level.playerStart.x,
+    72→    72→    y: level.playerStart.y,
+    73→    73→    w: 18,
+    74→    74→    h: 22,
+    75→    75→    vx: 0,
+    76→    76→    vy: 0,
+    77→    77→    onGround: false,
+    78→    78→    facing: 1,
+    79→    79→    jumps: 1,
+    80→    80→    maxJumps: 1,
+    81→    81→    alive: true,
+    82→    82→    deathT: 0,
+    83→    83→    invincible: 0,
+    84→    84→    shield: 0,
+    85→    85→    slowmo: 0,
+    86→    86→    speedBoost: 0,
+    87→    87→    magnet: 0,
+    88→    88→    coyote: 0,
+    89→    89→    jumpBuffer: 0,
+    90→    90→    spawnX: level.playerStart.x,
+    91→    91→    spawnY: level.playerStart.y,
+    92→    92→  };
+    93→    93→}
+    94→    94→
+    95→    95→export function createEngine(
+    96→    96→  level: LevelData,
+    97→    97→  difficulty: Difficulty,
+    98→    98→  cb: EngineCallbacks = {},
+    99→    99→): EngineState {
+   100→   100→  const mult = DIFFICULTY_MULT[difficulty];
+   101→   101→  return {
+   102→   102→    level,
+   103→   103→    player: makePlayer(level),
+   104→   104→    particles: [],
+   105→   105→    camX: 0,
+   106→   106→    camY: 0,
+   107→   107→    shake: 0,
+   108→   108→    flash: { t: 0, color: '#fff' },
+   109→   109→    timeScale: 1,
+   110→   110→    levelTime: 0,
+   111→   111→    lives: mult.livesStart,
+   112→   112→    score: 0,
+   113→   113→    coinsThisLevel: 0,
+   114→   114→    deathsThisLevel: 0,
+   115→   115→    invincibleFrames: 0,
+   116→   116→    completed: false,
+   117→   117→    failed: false,
+   118→   118→    bgPulse: 0,
+   119→   119→    checkpoints: [{ x: level.playerStart.x, y: level.playerStart.y }],
+   120→   120→  };
+   121→   121→}
+   122→   122→
+   123→   123→// Reset player to last checkpoint
+   124→   124→export function respawnAtCheckpoint(s: EngineState) {
+   125→   125→  const cp = s.checkpoints[s.checkpoints.length - 1];
+   126→   126→  s.player.x = cp.x;
+   127→   127→  s.player.y = cp.y;
+   128→   128→  s.player.vx = 0;
+   129→   129→  s.player.vy = 0;
+   130→   130→  s.player.alive = true;
+   131→   131→  s.player.deathT = 0;
+   132→   132→  s.player.invincible = 1.5;
+   133→   133→  s.player.shield = 0;
+   134→   134→  s.player.slowmo = 0;
+   135→   135→  s.player.speedBoost = 0;
+   136→   136→  s.player.magnet = 0;
+   137→   137→  s.player.maxJumps = 1;
+   138→   138→  s.player.jumps = 1;
+   139→   139→  s.player.onGround = false;
+   140→   140→}
+   141→   141→
+   142→   142→// ===== Collision helpers =====
+   143→   143→interface Rect { x: number; y: number; w: number; h: number; }
+   144→   144→
+   145→   145→function rectsOverlap(a: Rect, b: Rect): boolean {
+   146→   146→  return (
+   147→   147→    a.x < b.x + b.w &&
+   148→   148→    a.x + a.w > b.x &&
+   149→   149→    a.y < b.y + b.h &&
+   150→   150→    a.y + a.h > b.y
+   151→   151→  );
+   152→   152→}
+   153→   153→
+   154→   154→function tileAt(level: LevelData, tx: number, ty: number): number {
+   155→   155→  if (ty < 0 || ty >= level.heightTiles) return 0;
+   156→   156→  if (tx < 0 || tx >= level.widthTiles) return 1; // out of bounds = wall
+   157→   157→  return level.tiles[ty][tx];
+   158→   158→}
+   159→   159→
+   160→   160→function isSolid(level: LevelData, tx: number, ty: number): boolean {
+   161→   161→  return tileAt(level, tx, ty) === 1;
+   162→   162→}
+   163→   163→function isPlatform(level: LevelData, tx: number, ty: number): boolean {
+   164→   164→  return tileAt(level, tx, ty) === 2;
+   165→   165→}
+   166→   166→function isGoal(level: LevelData, tx: number, ty: number): boolean {
+   167→   167→  return tileAt(level, tx, ty) === 4;
+   168→   168→}
+   169→   169→function isCheckpoint(level: LevelData, tx: number, ty: number): boolean {
+   170→   170→  return tileAt(level, tx, ty) === 5;
+   171→   171→}
+   172→   172→
+   173→   173→// ===== Particle helpers =====
+   174→   174→function spawnParticles(s: EngineState, x: number, y: number, n: number, opts: Partial<Particle> & { type: Particle['type'] }) {
+   175→   175→  for (let i = 0; i < n; i++) {
+   176→   176→    const ang = Math.random() * Math.PI * 2;
+   177→   177→    const sp = (opts.vx ?? 60) * (0.5 + Math.random());
+   178→   178→    s.particles.push({
+   179→   179→      x, y,
+   180→   180→      vx: Math.cos(ang) * sp,
+   181→   181→      vy: Math.sin(ang) * sp - (opts.type === 'death' ? 60 : 0),
+   182→   182→      life: 0.5 + Math.random() * 0.5,
+   183→   183→      maxLife: 0.5 + Math.random() * 0.5,
+   184→   184→      color: opts.color ?? '#fff',
+   185→   185→      size: opts.size ?? 3,
+   186→   186→      type: opts.type,
+   187→   187→      gravity: opts.gravity ?? 600,
+   188→   188→    });
+   189→   189→  }
+   190→   190→}
+   191→   191→
+   192→   192→function addShake(s: EngineState, amt: number) {
+   193→   193→  s.shake = Math.min(20, s.shake + amt);
+   194→   194→}
+   195→   195→function addFlash(s: EngineState, color: string, t: number = 0.2) {
+   196→   196→  s.flash = { t, color };
+   197→   197→}
+   198→   198→
+   199→   199→// ===== Update trap state =====
+   200→   200→function updateTraps(s: EngineState, dt: number, cb: EngineCallbacks) {
+   201→   201→  const p = s.player;
+   202→   202→  for (const tr of s.level.traps) {
+   203→   203→    tr.t = (tr.t ?? 0) + dt;
+   204→   204→
+   205→   205→    switch (tr.type) {
+   206→   206→      case 'spike_moving_h': {
+   207→   207→        if (tr.vx === undefined) break;
+   208→   208→        tr.x += tr.vx * dt;
+   209→   209→        if (tr.x <= (tr.pathMinX ?? 0)) { tr.x = tr.pathMinX ?? 0; tr.vx = Math.abs(tr.vx); }
+   210→   210→        if (tr.x >= (tr.pathMaxX ?? 0)) { tr.x = tr.pathMaxX ?? 0; tr.vx = -Math.abs(tr.vx); }
+   211→   211→        break;
+   212→   212→      }
+   213→   213→      case 'spike_moving_v': {
+   214→   214→        if (tr.vy === undefined) break;
+   215→   215→        tr.y += tr.vy * dt;
+   216→   216→        if (tr.y <= (tr.pathMinY ?? 0)) { tr.y = tr.pathMinY ?? 0; tr.vy = Math.abs(tr.vy); }
+   217→   217→        if (tr.y >= (tr.pathMaxY ?? 0)) { tr.y = tr.pathMaxY ?? 0; tr.vy = -Math.abs(tr.vy); }
+   218→   218→        break;
+   219→   219→      }
+   220→   220→      case 'saw_moving': {
+   221→   221→        if (tr.vx === undefined) break;
+   222→   222→        tr.x += tr.vx * dt;
+   223→   223→        if (tr.x <= (tr.pathMinX ?? 0)) { tr.x = tr.pathMinX ?? 0; tr.vx = Math.abs(tr.vx); }
+   224→   224→        if (tr.x >= (tr.pathMaxX ?? 0)) { tr.x = tr.pathMaxX ?? 0; tr.vx = -Math.abs(tr.vx); }
+   225→   225→        break;
+   226→   226→      }
+   227→   227→      case 'bouncer': {
+   228→   228→        if (tr.vx === undefined) break;
+   229→   229→        // Gravity for bouncer
+   230→   230→        tr.vy = (tr.vy ?? 0) + GRAVITY * 0.4 * dt;
+   231→   231→        tr.x += tr.vx * dt;
+   232→   232→        tr.y += (tr.vy ?? 0) * dt;
+   233→   233→        // Bounce on ground (path row)
+   234→   234→        const groundY = Math.floor((tr.y + tr.h) / TILE);
+   235→   235→        const txL = Math.floor(tr.x / TILE);
+   236→   236→        const txR = Math.floor((tr.x + tr.w - 1) / TILE);
+   237→   237→        if (isSolid(s.level, txL, groundY) || isSolid(s.level, txR, groundY)) {
+   238→   238→          tr.y = groundY * TILE - tr.h;
+   239→   239→          tr.vy = 0;
+   240→   240→        }
+   241→   241→        if (tr.x <= (tr.pathMinX ?? 0)) { tr.x = tr.pathMinX ?? 0; tr.vx = Math.abs(tr.vx); }
+   242→   242→        if (tr.x + tr.w >= (tr.pathMaxX ?? 0) + TILE) { tr.x = (tr.pathMaxX ?? 0) + TILE - tr.w; tr.vx = -Math.abs(tr.vx); }
+   243→   243→        break;
+   244→   244→      }
+   245→   245→      case 'flyer': {
+   246→   246→        // Fly towards player horizontally with sine bobbing
+   247→   247→        const speed = tr.data?.speed ?? 1.5;
+   248→   248→        const amp = tr.data?.amp ?? TILE * 0.5;
+   249→   249→        const baseY = tr.y;
+   250→   250→        // For solvability, the flyer moves slowly and only horizontal.
+   251→   251→        // Move towards player if within 6 tiles, else patrol.
+   252→   252→        const dx = p.x - tr.x;
+   253→   253→        if (Math.abs(dx) < 6 * TILE) {
+   254→   254→          tr.x += Math.sign(dx) * speed * 40 * dt;
+   255→   255→        } else {
+   256→   256→          tr.x += (tr.dir ?? 1) * speed * 40 * dt;
+   257→   257→          if (tr.x < (tr.pathMinX ?? 0)) tr.dir = 1;
+   258→   258→          if (tr.x > (tr.pathMaxX ?? 0)) tr.dir = -1;
+   259→   259→        }
+   260→   260→        // Bob vertically
+   261→   261→        tr.y = baseY + Math.sin(tr.t * 3) * amp;
+   262→   262→        break;
+   263→   263→      }
+   264→   264→      case 'arrow': {
+   265→   265→        const interval = tr.data?.interval ?? 1.6;
+   266→   266→        // Spawn a falling arrow projectile every interval
+   267→   267→        if (tr.t >= interval) {
+   268→   268→          tr.t = 0;
+   269→   269→          // Add a particle projectile handled separately as a trap sub-entity
+   270→   270→          // We'll spawn dynamic traps into a queue via particle system with collision.
+   271→   271→          s.particles.push({
+   272→   272→            x: tr.x + tr.w / 2 - 3,
+   273→   273→            y: tr.y + tr.h,
+   274→   274→            vx: 0,
+   275→   275→            vy: tr.data?.projectileVy ?? 250,
+   276→   276→            life: 5,
+   277→   277→            maxLife: 5,
+   278→   278→            color: '#ffcc66',
+   279→   279→            size: 6,
+   280→   280→            type: 'spark',
+   281→   281→            gravity: 0,
+   282→   282→          });
+   283→   283→          audio.sfxArrow();
+   284→   284→        }
+   285→   285→        break;
+   286→   286→      }
+   287→   287→      case 'falling_block': {
+   288→   288→        const triggerDist = tr.data?.triggerDist ?? 2 * TILE;
+   289→   289→        const dx = (p.x + p.w / 2) - (tr.x + tr.w / 2);
+   290→   290→        if (!tr.triggered && Math.abs(dx) < triggerDist && p.y > tr.y) {
+   291→   291→          tr.triggered = true;
+   292→   292→          tr.vy = 0;
+   293→   293→        }
+   294→   294→        if (tr.triggered) {
+   295→   295→          tr.vy = (tr.vy ?? 0) + GRAVITY * dt;
+   296→   296→          tr.y += (tr.vy ?? 0) * dt;
+   297→   297→          // Stop when hitting ground below
+   298→   298→          const groundY = Math.floor((tr.y + tr.h) / TILE);
+   299→   299→          const tx = Math.floor(tr.x / TILE);
+   300→   300→          if (isSolid(s.level, tx, groundY)) {
+   301→   301→            tr.y = groundY * TILE - tr.h;
+   302→   302→            tr.vy = 0;
+   303→   303→          }
+   304→   304→        }
+   305→   305→        break;
+   306→   306→      }
+   307→   307→      case 'crusher': {
+   308→   308→        const interval = tr.data?.interval ?? 2.0;
+   309→   309→        const smashSpeed = tr.data?.smashSpeed ?? 9;
+   310→   310→        // Phases: 0 = idle, 1 = smashing, 2 = returning
+   311→   311→        if (tr.data?.phase === undefined) tr.data = { ...tr.data, phase: 0, baseY: tr.y };
+   312→   312→        const phase = tr.data.phase;
+   313→   313→        if (phase === 0) {
+   314→   314→          if (tr.t >= interval) {
+   315→   315→            tr.data.phase = 1;
+   316→   316→            tr.t = 0;
+   317→   317→          }
+   318→   318→        } else if (phase === 1) {
+   319→   319→          tr.y += smashSpeed * 60 * dt;
+   320→   320→          if (tr.y >= (tr.pathMaxY ?? tr.y)) {
+   321→   321→            tr.y = tr.pathMaxY ?? tr.y;
+   322→   322→            tr.data.phase = 2;
+   323→   323→            tr.t = 0;
+   324→   324→            addShake(s, 6);
+   325→   325→            audio.sfxLand();
+   326→   326→          }
+   327→   327→        } else if (phase === 2) {
+   328→   328→          // Return to base
+   329→   329→          tr.y -= smashSpeed * 30 * dt;
+   330→   330→          if (tr.y <= (tr.data.baseY ?? tr.y)) {
+   331→   331→            tr.y = tr.data.baseY ?? tr.y;
+   332→   332→            tr.data.phase = 0;
+   333→   333→            tr.t = 0;
+   334→   334→          }
+   335→   335→        }
+   336→   336→        break;
+   337→   337→      }
+   338→   338→      case 'tnt': {
+   339→   339→        if (tr.triggered) {
+   340→   340→          if (tr.t >= (tr.data?.fuse ?? 0.8)) {
+   341→   341→            // Explode
+   342→   342→            const radius = tr.data?.radius ?? TILE * 2;
+   343→   343→            const cx = tr.x + tr.w / 2;
+   344→   344→            const cy = tr.y + tr.h / 2;
+   345→   345→            // Damage player if close
+   346→   346→            if (Math.hypot(p.x + p.w / 2 - cx, p.y + p.h / 2 - cy) < radius) {
+   347→   347→              killPlayer(s, 'tnt', cb);
+   348→   348→            }
+   349→   349→            spawnParticles(s, cx, cy, 30, { type: 'explosion', color: '#ff6600', size: 5, gravity: 200 });
+   350→   350→            addShake(s, 12);
+   351→   351→            addFlash(s, '#ff6600', 0.3);
+   352→   352→            audio.sfxExplosion();
+   353→   353→            // Mark as exploded (deactivate by moving offscreen)
+   354→   354→            tr.x = -9999;
+   355→   355→            tr.y = -9999;
+   356→   356→          }
+   357→   357→        }
+   358→   358→        break;
+   359→   359→      }
+   360→   360→      case 'fake_platform': {
+   361→   361→        if (tr.triggered) {
+   362→   362→          if (tr.t >= (tr.data?.timeout ?? 0.6)) {
+   363→   363→            // Disappear
+   364→   364→            tr.x = -9999;
+   365→   365→            tr.y = -9999;
+   366→   366→          }
+   367→   367→        }
+   368→   368→        break;
+   369→   369→      }
+   370→   370→      case 'spike_hidden': {
+   371→   371→        const triggerDist = tr.data?.triggerDist ?? 2.5 * TILE;
+   372→   372→        const dx = (p.x + p.w / 2) - (tr.x + tr.w / 2);
+   373→   373→        if (Math.abs(dx) < triggerDist) {
+   374→   374→          tr.triggered = true;
+   375→   375→        }
+   376→   376→        if (tr.triggered) {
+   377→   377→          // Slide up from ground over 0.2s
+   378→   378→          tr.data = tr.data ?? {};
+   379→   379→          tr.data.offset = Math.min(1, (tr.data.offset ?? 0) + dt / 0.2);
+   380→   380→        }
+   381→   381→        break;
+   382→   382→      }
+   383→   383→      case 'laser': {
+   384→   384→        const interval = tr.data?.interval ?? 2.0;
+   385→   385→        const onDuration = tr.data?.onDuration ?? 0.8;
+   386→   386→        // Phase cycling
+   387→   387→        if (tr.data?.phase === undefined) tr.data = { ...tr.data, phase: 0 };
+   388→   388→        const phase = tr.data.phase;
+   389→   389→        if (phase === 0) {
+   390→   390→          if (tr.t >= interval) {
+   391→   391→            tr.data.phase = 1;
+   392→   392→            tr.t = 0;
+   393→   393→            audio.sfxLaser();
+   394→   394→          }
+   395→   395→        } else if (phase === 1) {
+   396→   396→          if (tr.t >= onDuration) {
+   397→   397→            tr.data.phase = 0;
+   398→   398→            tr.t = 0;
+   399→   399→          }
+   400→   400→        }
+   401→   401→        break;
+   402→   402→      }
+   403→   403→    }
+   404→   404→  }
+   405→   405→}
+   406→   406→
+   407→   407→// Placeholder callbacks helper removed - cb is passed directly now
+   408→   408→
+   409→   409→// ===== Check trap collisions =====
+   410→   410→function checkTrapCollisions(s: EngineState, cb: EngineCallbacks) {
+   411→   411→  const p = s.player;
+   412→   412→  if (!p.alive) return;
+   413→   413→  if (p.invincible > 0) {
+   414→   414→    p.invincible -= 1 / 60;
+   415→   415→    if (p.invincible < 0) p.invincible = 0;
+   416→   416→  }
+   417→   417→
+   418→   418→  const pRect = { x: p.x, y: p.y, w: p.w, h: p.h };
+   419→   419→
+   420→   420→  for (const tr of s.level.traps) {
+   421→   421→    if (tr.x < -1000) continue;
+   422→   422→    const tRect = { x: tr.x, y: tr.y, w: tr.w, h: tr.h };
+   423→   423→
+   424→   424→    let hits = false;
+   425→   425→    switch (tr.type) {
+   426→   426→      case 'spike_up':
+   427→   427→      case 'spike_down':
+   428→   428→      case 'spike_moving_h':
+   429→   429→      case 'spike_moving_v':
+   430→   430→      case 'saw':
+   431→   431→      case 'saw_moving':
+   432→   432→      case 'bouncer':
+   433→   433→      case 'flyer':
+   434→   434→      case 'lava':
+   435→   435→      case 'crusher':
+   436→   436→      case 'tnt':
+   437→   437→        hits = rectsOverlap(pRect, tRect);
+   438→   438→        break;
+   439→   439→      case 'spike_hidden':
+   440→   440→        if (tr.triggered && (tr.data?.offset ?? 0) > 0.5) {
+   441→   441→          hits = rectsOverlap(pRect, tRect);
+   442→   442→        }
+   443→   443→        break;
+   444→   444→      case 'fake_platform':
+   445→   445→        // Doesn't kill, just falls away
+   446→   446→        if (rectsOverlap(pRect, tRect) && p.onGround && !tr.triggered) {
+   447→   447→          tr.triggered = true;
+   448→   448→          tr.t = 0;
+   449→   449→        }
+   450→   450→        break;
+   451→   451→      case 'arrow':
+   452→   452→        // Arrow trap source itself isn't deadly; projectiles handled below
+   453→   453→        break;
+   454→   454→      case 'laser': {
+   455→   455→        const phase = tr.data?.phase ?? 0;
+   456→   456→        if (phase === 1) {
+   457→   457→          // Laser is a horizontal beam at tr.y, spanning tr.w width starting at tr.x
+   458→   458→          const beamRect = { x: tr.x, y: tr.y - 2, w: tr.w, h: 4 };
+   459→   459→          hits = rectsOverlap(pRect, beamRect);
+   460→   460→        }
+   461→   461→        break;
+   462→   462→      }
+   463→   463→      case 'falling_block':
+   464→   464→        hits = rectsOverlap(pRect, tRect);
+   465→   465→        break;
+   466→   466→      case 'ice':
+   467→   467→        // Not deadly
+   468→   468→        break;
+   469→   469→    }
+   470→   470→
+   471→   471→    if (hits) {
+   472→   472→      // Check shield
+   473→   473→      if (p.shield > 0) {
+   474→   474→        p.shield = 0;
+   475→   475→        p.invincible = 1.0;
+   476→   476→        audio.sfxShieldHit();
+   477→   477→        addFlash(s, '#00ffff', 0.2);
+   478→   478→        cb.onPowerup?.('shield_save');
+   479→   479→        spawnParticles(s, p.x + p.w / 2, p.y + p.h / 2, 12, { type: 'spark', color: '#00ffff', size: 4, gravity: 0 });
+   480→   480→        continue;
+   481→   481→      }
+   482→   482→      if (p.invincible > 0) continue;
+   483→   483→
+   484→   484→      killPlayer(s, tr.type, cb);
+   485→   485→      return;
+   486→   486→    }
+   487→   487→  }
+   488→   488→
+   489→   489→  // Check arrow projectiles (particles of type 'spark' that came from arrows)
+   490→   490→  // We tag arrow particles by color === '#ffcc66'
+   491→   491→  for (const part of s.particles) {
+   492→   492→    if (part.color === '#ffcc66' && part.type === 'spark') {
+   493→   493→      const partRect = { x: part.x - 3, y: part.y - 3, w: 6, h: 6 };
+   494→   494→      if (rectsOverlap(pRect, partRect)) {
+   495→   495→        if (p.shield > 0) {
+   496→   496→          p.shield = 0;
+   497→   497→          p.invincible = 1.0;
+   498→   498→          audio.sfxShieldHit();
+   499→   499→          part.life = 0;
+   500→   500→          continue;
+   501→   501→        }
+   502→   502→        if (p.invincible > 0) continue;
+   503→   503→        killPlayer(s, 'arrow', cb);
+   504→   504→        return;
+   505→   505→      }
+   506→   506→    }
+   507→   507→  }
+   508→   508→}
+   509→   509→
+   510→   510→// ===== Kill player =====
+   511→   511→function killPlayer(s: EngineState, cause: string, cb: EngineCallbacks) {
+   512→   512→  if (!s.player.alive) return;
+   513→   513→  s.player.alive = false;
+   514→   514→  s.player.deathT = 0;
+   515→   515→  s.deathsThisLevel++;
+   516→   516→  s.lives--;
+   517→   517→  spawnParticles(s, s.player.x + s.player.w / 2, s.player.y + s.player.h / 2, 20, {
+   518→   518→    type: 'death', color: '#ff3344', size: 4, gravity: 400,
+   519→   519→  });
+   520→   520→  addShake(s, 10);
+   521→   521→  addFlash(s, '#ff0033', 0.25);
+   522→   522→  audio.sfxDeath();
+   523→   523→  cb.onDeath?.(cause);
+   524→   524→  cb.onLoseLife?.(s.lives);
+   525→   525→}
+   526→   526→
+   527→   527→// ===== Check bonus collection =====
+   528→   528→function checkBonusCollection(s: EngineState, cb: EngineCallbacks) {
+   529→   529→  const p = s.player;
+   530→   530→  if (!p.alive) return;
+   531→   531→  const pRect = { x: p.x, y: p.y, w: p.w, h: p.h };
+   532→   532→
+   533→   533→  for (const b of s.level.bonuses) {
+   534→   534→    if (b.collected) continue;
+   535→   535→    const bRect = { x: b.x, y: b.y, w: b.w, h: b.h };
+   536→   536→    let hit = rectsOverlap(pRect, bRect);
+   537→   537→
+   538→   538→    // Magnet effect: pulls coins within range
+   539→   539→    if (!hit && p.magnet > 0 && (b.type === 'coin' || b.type === 'gem')) {
+   540→   540→      const dx = (p.x + p.w / 2) - (b.x + b.w / 2);
+   541→   541→      const dy = (p.y + p.h / 2) - (b.y + b.h / 2);
+   542→   542→      const dist = Math.hypot(dx, dy);
+   543→   543→      if (dist < 6 * TILE) {
+   544→   544→        const pull = 400;
+   545→   545→        b.x += (dx / dist) * pull * (1 / 60);
+   546→   546→        b.y += (dy / dist) * pull * (1 / 60);
+   547→   547→      }
+   548→   548→    }
+   549→   549→
+   550→   550→    if (hit) {
+   551→   551→      b.collected = true;
+   552→   552→      applyBonus(s, b, cb);
+   553→   553→    }
+   554→   554→  }
+   555→   555→}
+   556→   556→
+   557→   557→function applyBonus(s: EngineState, b: BonusEntity, cb: EngineCallbacks) {
+   558→   558→  const p = s.player;
+   559→   559→  switch (b.type) {
+   560→   560→    case 'coin':
+   561→   561→      s.score += 10;
+   562→   562→      s.coinsThisLevel++;
+   563→   563→      audio.sfxCoin();
+   564→   564→      spawnParticles(s, b.x + b.w / 2, b.y + b.h / 2, 6, { type: 'coin', color: '#ffcc33', size: 3, gravity: -200 });
+   565→   565→      cb.onCollect?.('coin');
+   566→   566→      break;
+   567→   567→    case 'gem':
+   568→   568→      s.score += 50;
+   569→   569→      audio.sfxGem();
+   570→   570→      spawnParticles(s, b.x + b.w / 2, b.y + b.h / 2, 12, { type: 'coin', color: '#33ffcc', size: 4, gravity: -200 });
+   571→   571→      cb.onCollect?.('gem');
+   572→   572→      break;
+   573→   573→    case 'heart':
+   574→   574→      s.lives++;
+   575→   575→      audio.sfxPowerup();
+   576→   576→      spawnParticles(s, b.x + b.w / 2, b.y + b.h / 2, 12, { type: 'powerup', color: '#ff3366', size: 4, gravity: -200 });
+   577→   577→      addFlash(s, '#ff3366', 0.2);
+   578→   578→      cb.onPowerup?.('heart');
+   579→   579→      break;
+   580→   580→    case 'shield':
+   581→   581→      p.shield = 8;
+   582→   582→      audio.sfxPowerup();
+   583→   583→      spawnParticles(s, b.x + b.w / 2, b.y + b.h / 2, 12, { type: 'powerup', color: '#00ccff', size: 4, gravity: -200 });
+   584→   584→      cb.onPowerup?.('shield');
+   585→   585→      break;
+   586→   586→    case 'slowmo':
+   587→   587→      p.slowmo = 4;
+   588→   588→      audio.sfxSlowmo();
+   589→   589→      spawnParticles(s, b.x + b.w / 2, b.y + b.h / 2, 12, { type: 'powerup', color: '#9966ff', size: 4, gravity: -200 });
+   590→   590→      cb.onPowerup?.('slowmo');
+   591→   591→      break;
+   592→   592→    case 'doublejump':
+   593→   593→      p.maxJumps = 2;
+   594→   594→      p.jumps = Math.max(p.jumps, 2);
+   595→   595→      audio.sfxPowerup();
+   596→   596→      spawnParticles(s, b.x + b.w / 2, b.y + b.h / 2, 12, { type: 'powerup', color: '#66ff99', size: 4, gravity: -200 });
+   597→   597→      cb.onPowerup?.('doublejump');
+   598→   598→      break;
+   599→   599→    case 'speed':
+   600→   600→      p.speedBoost = 6;
+   601→   601→      audio.sfxPowerup();
+   602→   602→      spawnParticles(s, b.x + b.w / 2, b.y + b.h / 2, 12, { type: 'powerup', color: '#ffaa33', size: 4, gravity: -200 });
+   603→   603→      cb.onPowerup?.('speed');
+   604→   604→      break;
+   605→   605→    case 'magnet':
+   606→   606→      p.magnet = 8;
+   607→   607→      audio.sfxPowerup();
+   608→   608→      spawnParticles(s, b.x + b.w / 2, b.y + b.h / 2, 12, { type: 'powerup', color: '#ff66ff', size: 4, gravity: -200 });
+   609→   609→      cb.onPowerup?.('magnet');
+   610→   610→      break;
+   611→   611→    case 'key':
+   612→   612→      s.score += 100;
+   613→   613→      audio.sfxPowerup();
+   614→   614→      spawnParticles(s, b.x + b.w / 2, b.y + b.h / 2, 16, { type: 'powerup', color: '#ffdd33', size: 5, gravity: -200 });
+   615→   615→      cb.onCollect?.('key');
+   616→   616→      break;
+   617→   617→  }
+   618→   618→}
+   619→   619→
+   620→   620→// ===== Update player physics =====
+   621→   621→function updatePlayer(s: EngineState, dt: number, input: InputState) {
+   622→   622→  const p = s.player;
+   623→   623→  if (!p.alive) {
+   624→   624→    p.deathT += dt;
+   625→   625→    return;
+   626→   626→  }
+   627→   627→
+   628→   628→  // Decay timers
+   629→   629→  if (p.shield > 0) p.shield = Math.max(0, p.shield - dt);
+   630→   630→  if (p.slowmo > 0) p.slowmo = Math.max(0, p.slowmo - dt);
+   631→   631→  if (p.speedBoost > 0) p.speedBoost = Math.max(0, p.speedBoost - dt);
+   632→   632→  if (p.magnet > 0) p.magnet = Math.max(0, p.magnet - dt);
+   633→   633→  if (p.coyote > 0) p.coyote = Math.max(0, p.coyote - dt);
+   634→   634→  if (p.jumpBuffer > 0) p.jumpBuffer = Math.max(0, p.jumpBuffer - dt);
+   635→   635→
+   636→   636→  // Determine if on ice
+   637→   637→  const feetY = Math.floor((p.y + p.h + 1) / TILE);
+   638→   638→  const feetX = Math.floor((p.x + p.w / 2) / TILE);
+   639→   639→  const onIce = s.level.traps.some(tr => tr.type === 'ice' &&
+   640→   640→    Math.abs(tr.x - feetX * TILE) < TILE && Math.abs(tr.y - feetY * TILE) < TILE);
+   641→   641→
+   642→   642→  // Horizontal movement
+   643→   643→  const maxSpeed = (p.speedBoost > 0 ? MAX_SPEED_X_SPRINT : MAX_SPEED_X);
+   644→   644→  const accel = MOVE_ACCEL * (onIce ? 0.3 : 1) * (input.sprint ? 1.3 : 1);
+   645→   645→
+   646→   646→  if (input.left) {
+   647→   647→    p.vx -= accel * dt;
+   648→   648→    p.facing = -1;
+   649→   649→  } else if (input.right) {
+   650→   650→    p.vx += accel * dt;
+   651→   651→    p.facing = 1;
+   652→   652→  } else {
+   653→   653→    // Friction
+   654→   654→    const fr = onIce ? ICE_FRICTION : (p.onGround ? FRICTION_GROUND : FRICTION_AIR);
+   655→   655→    if (p.vx > 0) p.vx = Math.max(0, p.vx - fr * dt);
+   656→   656→    else if (p.vx < 0) p.vx = Math.min(0, p.vx + fr * dt);
+   657→   657→  }
+   658→   658→  p.vx = Math.max(-maxSpeed, Math.min(maxSpeed, p.vx));
+   659→   659→
+   660→   660→  // Jump (with buffer + coyote)
+   661→   661→  if (input.jumpPressed) {
+   662→   662→    p.jumpBuffer = JUMP_BUFFER_TIME;
+   663→   663→  }
+   664→   664→  if (p.jumpBuffer > 0) {
+   665→   665→    if (p.onGround || p.coyote > 0) {
+   666→   666→      p.vy = JUMP_VEL;
+   667→   667→      p.onGround = false;
+   668→   668→      p.coyote = 0;
+   669→   669→      p.jumpBuffer = 0;
+   670→   670→      p.jumps = p.maxJumps - 1;
+   671→   671→      audio.sfxJump();
+   672→   672→      spawnParticles(s, p.x + p.w / 2, p.y + p.h, 5, { type: 'jump', color: '#aaffaa', size: 2, gravity: 200 });
+   673→   673→    } else if (p.jumps > 0) {
+   674→   674→      p.vy = DOUBLE_JUMP_VEL;
+   675→   675→      p.jumps--;
+   676→   676→      p.jumpBuffer = 0;
+   677→   677→      audio.sfxDoubleJump();
+   678→   678→      spawnParticles(s, p.x + p.w / 2, p.y + p.h / 2, 10, { type: 'jump', color: '#66ffff', size: 3, gravity: 100 });
+   679→   679→    }
+   680→   680→  }
+   681→   681→
+   682→   682→  // Variable jump height: if jump released early and moving up, dampen
+   683→   683→  if (!input.jump && p.vy < -200) {
+   684→   684→    p.vy *= 0.85;
+   685→   685→  }
+   686→   686→
+   687→   687→  // Gravity
+   688→   688→  p.vy += GRAVITY * dt;
+   689→   689→  if (p.vy > 800) p.vy = 800;
+   690→   690→
+   691→   691→  // ----- Move X with collision -----
+   692→   692→  p.x += p.vx * dt;
+   693→   693→  collideX(s);
+   694→   694→
+   695→   695→  // ----- Move Y with collision -----
+   696→   696→  const wasOnGround = p.onGround;
+   697→   697→  p.onGround = false;
+   698→   698→  p.y += p.vy * dt;
+   699→   699→  collideY(s, wasOnGround);
+   700→   700→
+   701→   701→  // Coyote time
+   702→   702→  if (wasOnGround && !p.onGround && p.vy >= 0) {
+   703→   703→    p.coyote = COYOTE_TIME;
+   704→   704→  }
+   705→   705→  // Refill jumps when landing
+   706→   706→  if (p.onGround) {
+   707→   707→    p.jumps = p.maxJumps;
+   708→   708→  }
+   709→   709→}
+   710→   710→
+   711→   711→function collideX(s: EngineState) {
+   712→   712→  const p = s.player;
+   713→   713→  const lvl = s.level;
+   714→   714→  const txL = Math.floor(p.x / TILE);
+   715→   715→  const txR = Math.floor((p.x + p.w - 1) / TILE);
+   716→   716→  const tyT = Math.floor(p.y / TILE);
+   717→   717→  const tyB = Math.floor((p.y + p.h - 1) / TILE);
+   718→   718→
+   719→   719→  for (let ty = tyT; ty <= tyB; ty++) {
+   720→   720→    for (let tx = txL; tx <= txR; tx++) {
+   721→   721→      if (!isSolid(lvl, tx, ty)) continue;
+   722→   722→      const tileX = tx * TILE;
+   723→   723→      if (p.vx > 0) {
+   724→   724→        p.x = tileX - p.w;
+   725→   725→        p.vx = 0;
+   726→   726→      } else if (p.vx < 0) {
+   727→   727→        p.x = tileX + TILE;
+   728→   728→        p.vx = 0;
+   729→   729→      }
+   730→   730→    }
+   731→   731→  }
+   732→   732→}
+   733→   733→
+   734→   734→function collideY(s: EngineState, wasOnGround: boolean) {
+   735→   735→  const p = s.player;
+   736→   736→  const lvl = s.level;
+   737→   737→  const txL = Math.floor(p.x / TILE);
+   738→   738→  const txR = Math.floor((p.x + p.w - 1) / TILE);
+   739→   739→  const tyT = Math.floor(p.y / TILE);
+   740→   740→  const tyB = Math.floor((p.y + p.h - 1) / TILE);
+   741→   741→
+   742→   742→  // Goal / checkpoint detection
+   743→   743→  for (let ty = tyT; ty <= tyB; ty++) {
+   744→   744→    for (let tx = txL; tx <= txR; tx++) {
+   745→   745→      if (isGoal(lvl, tx, ty)) {
+   746→   746→        s.completed = true;
+   747→   747→        return;
+   748→   748→      }
+   749→   749→      if (isCheckpoint(lvl, tx, ty)) {
+   750→   750→        // Add checkpoint
+   751→   751→        const cx = tx * TILE;
+   752→   752→        const cy = (ty - 1) * TILE;
+   753→   753→        if (!s.checkpoints.some(c => c.x === cx && c.y === cy)) {
+   754→   754→          s.checkpoints.push({ x: cx, y: cy });
+   755→   755→        }
+   756→   756→      }
+   757→   757→    }
+   758→   758→  }
+   759→   759→
+   760→   760→  for (let ty = tyT; ty <= tyB; ty++) {
+   761→   761→    for (let tx = txL; tx <= txR; tx++) {
+   762→   762→      // Solid collision
+   763→   763→      if (isSolid(lvl, tx, ty)) {
+   764→   764→        const tileY = ty * TILE;
+   765→   765→        if (p.vy > 0) {
+   766→   766→          p.y = tileY - p.h;
+   767→   767→          if (!wasOnGround && p.vy > 200) {
+   768→   768→            audio.sfxLand();
+   769→   769→            spawnParticles(s, p.x + p.w / 2, p.y + p.h, 4, { type: 'land', color: '#cccccc', size: 2, gravity: 100 });
+   770→   770→          }
+   771→   771→          p.vy = 0;
+   772→   772→          p.onGround = true;
+   773→   773→        } else if (p.vy < 0) {
+   774→   774→          p.y = tileY + TILE;
+   775→   775→          p.vy = 0;
+   776→   776→        }
+   777→   777→      }
+   778→   778→      // One-way platform collision (only when falling)
+   779→   779→      else if (isPlatform(lvl, tx, ty) && p.vy > 0) {
+   780→   780→        const tileY = ty * TILE;
+   781→   781→        // Only collide if player's feet were above the platform last frame
+   782→   782→        const prevFeetY = p.y - p.vy * (1 / 60) + p.h;
+   783→   783→        if (prevFeetY <= tileY + 2) {
+   784→   784→          p.y = tileY - p.h;
+   785→   785→          if (!wasOnGround && p.vy > 200) {
+   786→   786→            audio.sfxLand();
+   787→   787→          }
+   788→   788→          p.vy = 0;
+   789→   789→          p.onGround = true;
+   790→   790→        }
+   791→   791→      }
+   792→   792→    }
+   793→   793→  }
+   794→   794→
+   795→   795→  // Out of bounds bottom = death
+   796→   796→  if (p.y > s.level.heightTiles * TILE + 200) {
+   797→   797→    p.alive = false;
+   798→   798→    s.lives--;
+   799→   799→    s.deathsThisLevel++;
+   800→   800→    audio.sfxDeath();
+   801→   801→    addShake(s, 8);
+   802→   802→  }
+   803→   803→}
+   804→   804→
+   805→   805→// ===== Update particles =====
+   806→   806→function updateParticles(s: EngineState, dt: number) {
+   807→   807→  for (let i = s.particles.length - 1; i >= 0; i--) {
+   808→   808→    const p = s.particles[i];
+   809→   809→    p.x += p.vx * dt;
+   810→   810→    p.y += p.vy * dt;
+   811→   811→    if (p.gravity) p.vy += p.gravity * dt;
+   812→   812→    p.life -= dt;
+   813→   813→    if (p.life <= 0) s.particles.splice(i, 1);
+   814→   814→  }
+   815→   815→}
+   816→   816→
+   817→   817→// ===== Update camera =====
+   818→   818→function updateCamera(s: EngineState, viewW: number, viewH: number) {
+   819→   819→  const targetX = s.player.x + s.player.w / 2 - viewW / 2;
+   820→   820→  const targetY = s.player.y + s.player.h / 2 - viewH / 2;
+   821→   821→  const maxX = s.level.widthTiles * TILE - viewW;
+   822→   822→  const maxY = s.level.heightTiles * TILE - viewH;
+   823→   823→  s.camX += (Math.max(0, Math.min(maxX, targetX)) - s.camX) * 0.12;
+   824→   824→  s.camY += (Math.max(0, Math.min(maxY, targetY)) - s.camY) * 0.12;
+   825→   825→}
+   826→   826→
+   827→   827→// ===== Main update =====
+   828→   828→export function update(s: EngineState, dtRaw: number, input: InputState, cb: EngineCallbacks) {
+   829→   829→  if (s.completed || s.failed) return;
+   830→   830→
+   831→   831→  // Time scale (slowmo)
+   832→   832→  let dt = dtRaw;
+   833→   833→  if (s.player.slowmo > 0) dt *= 0.4;
+   834→   834→  if (s.player.alive === false && s.player.deathT < 1.0) {
+   835→   835→    // freeze most logic during death animation
+   836→   836→    s.player.deathT += dtRaw;
+   837→   837→    updateParticles(s, dtRaw);
+   838→   838→    if (s.shake > 0) s.shake = Math.max(0, s.shake - dtRaw * 30);
+   839→   839→    if (s.flash.t > 0) s.flash.t = Math.max(0, s.flash.t - dtRaw);
+   840→   840→    // Respawn or game over
+   841→   841→    if (s.player.deathT > 0.8) {
+   842→   842→      if (s.lives <= 0) {
+   843→   843→        s.failed = true;
+   844→   844→        cb.onGameOver?.(s.score, s.level.index + 1, s.deathsThisLevel);
+   845→   845→      } else {
+   846→   846→        respawnAtCheckpoint(s);
+   847→   847→      }
+   848→   848→    }
+   849→   849→    return;
+   850→   850→  }
+   851→   851→
+   852→   852→  s.levelTime += dt;
+   853→   853→  s.bgPulse += dt;
+   854→   854→
+   855→   855→  updatePlayer(s, dt, input);
+   856→   856→  updateTraps(s, dt, cb);
+   857→   857→  checkTrapCollisions(s, cb);
+   858→   858→  checkBonusCollection(s, cb);
+   859→   859→  updateParticles(s, dt);
+   860→   860→
+   861→   861→  if (s.shake > 0) s.shake = Math.max(0, s.shake - dt * 30);
+   862→   862→  if (s.flash.t > 0) s.flash.t = Math.max(0, s.flash.t - dt);
+   863→   863→
+   864→   864→  // Update camera (passed view dimensions set externally)
+   865→   865→  if ((s as any).__view) {
+   866→   866→    updateCamera(s, (s as any).__view.w, (s as any).__view.h);
+   867→   867→  }
+   868→   868→
+   869→   869→  // Level complete?
+   870→   870→  if (s.completed) {
+   871→   871→    cb.onLevelComplete?.(s.levelTime, s.coinsThisLevel, s.deathsThisLevel);
+   872→   872→  }
+   873→   873→}
+   874→   874→
+   875→   875→export function setViewport(s: EngineState, w: number, h: number) {
+   876→   876→  (s as any).__view = { w, h };
+   877→   877→}
+   878→   878→
+   879→   879→// ===== Cheat codes =====
+   880→   880→export function cheatSkipLevel(s: EngineState, cb: EngineCallbacks) {
+   881→   881→  s.completed = true;
+   882→   882→  cb.onLevelComplete?.(s.levelTime, s.coinsThisLevel, s.deathsThisLevel);
+   883→   883→  audio.sfxCheat();
+   884→   884→}
+   885→   885→export function cheatGodMode(s: EngineState, duration: number = 10) {
+   886→   886→  s.player.invincible = duration;
+   887→   887→  s.player.shield = duration;
+   888→   888→  audio.sfxCheat();
+   889→   889→}
+   890→   890→export function cheatAddLives(s: EngineState, n: number = 3) {
+   891→   891→  s.lives += n;
+   892→   892→  audio.sfxCheat();
+   893→   893→}
+   894→   894→export function cheatAddCoins(s: EngineState, n: number = 50) {
+   895→   895→  s.score += n * 10;
+   896→   896→  s.coinsThisLevel += n;
+   897→   897→  audio.sfxCheat();
+   898→   898→}
+   899→   899→

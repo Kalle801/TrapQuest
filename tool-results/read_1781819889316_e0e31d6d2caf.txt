@@ -1,0 +1,737 @@
+     1→'use client';
+     2→
+     3→// ===========================================================================
+     4→// TRAP QUEST - Modals for LevelComplete, GameOver, Victory, HighscoreEntry
+     5→// ===========================================================================
+     6→import { useState, useEffect, useRef } from 'react';
+     7→import type { GameStats, Difficulty } from '@/lib/game/types';
+     8→import { audio } from '@/lib/game/audio';
+     9→import { saveHighscore, DIFFICULTY_MULT } from '@/lib/game/storage';
+    10→import type { LevelCompleteInfo, GameOverInfo } from './GameCanvas';
+    11→
+    12→interface LevelCompleteProps {
+    13→  info: LevelCompleteInfo;
+    14→  stats: GameStats;
+    15→  difficulty: Difficulty;
+    16→  onNext: () => void;
+    17→  onReplay: () => void;
+    18→  onQuit: () => void;
+    19→}
+    20→
+    21→export function LevelCompleteModal({
+    22→  info, stats, difficulty, onNext, onReplay, onQuit,
+    23→}: LevelCompleteProps) {
+    24→  useEffect(() => {
+    25→    audio.sfxGoal();
+    26→    const t = setTimeout(() => audio.startMusic('victory'), 600);
+    27→    return () => clearTimeout(t);
+    28→  }, []);
+    29→
+    30→  const mult = DIFFICULTY_MULT[difficulty];
+    31→  const timeBonus = Math.max(0, Math.floor(info.time > 0 ? 0 : 0)); // already calculated
+    32→  const noDeathBonus = info.deaths === 0 ? 100 : 0;
+    33→
+    34→  return (
+    35→    <ModalBackdrop>
+    36→      <Modal title="LEVEL GESCHAFFT!" titleColor="#33ff66">
+    37→        <div style={{ textAlign: 'center', marginBottom: 16 }}>
+    38→          <div style={{ fontSize: 48, marginBottom: 8 }}>🎉</div>
+    39→          <div style={{ color: '#ffe066', fontFamily: '"Press Start 2P", monospace', fontSize: 14 }}>
+    40→            Level {info.level}
+    41→          </div>
+    42→        </div>
+    43→
+    44→        <StatsList items={[
+    45→          { label: 'Zeit',        value: `${info.time.toFixed(2)}s`, color: '#66ccff' },
+    46→          { label: 'Münzen',      value: info.coins, color: '#ffcc33' },
+    47→          { label: 'Tode',        value: info.deaths, color: info.deaths === 0 ? '#66ff88' : '#ff6688' },
+    48→          { label: 'No-Death',    value: info.deaths === 0 ? '+100' : '—', color: '#66ff88' },
+    49→          { label: 'Level-Bonus', value: `+${info.level * 20 * mult.score}`, color: '#ffe066' },
+    50→          { label: 'ERHALTEN',    value: `+${info.score}`, color: '#33ff66', bold: true },
+    51→          { label: 'Gesamt',      value: info.totalScore.toLocaleString('de-DE'), color: '#ffe066', bold: true },
+    52→        ]} />
+    53→
+    54→        {info.deaths === 0 && (
+    55→          <div style={{
+    56→            textAlign: 'center', marginTop: 12, padding: 8,
+    57→            background: 'rgba(51, 255, 102, 0.15)',
+    58→            border: '1px solid #33ff66', color: '#33ff66',
+    59→            fontFamily: '"Courier New", monospace', fontSize: 12,
+    60→          }}>
+    61→            ⭐ PERFECT RUN — KEINE TODE!
+    62→          </div>
+    63→        )}
+    64→
+    65→        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 16 }}>
+    66→          <ModalButton onClick={() => { audio.sfxClick(); onNext(); }} primary>
+    67→            ▶ NÄCHSTES LEVEL ({info.level + 1})
+    68→          </ModalButton>
+    69→          <ModalButton onClick={() => { audio.sfxClick(); onReplay(); }}>
+    70→            ↻ NOCHMAL SPIELEN
+    71→          </ModalButton>
+    72→          <ModalButton onClick={() => { audio.sfxClick(); onQuit(); }} danger>
+    73→            ⏏ ZUM MENÜ
+    74→          </ModalButton>
+    75→        </div>
+    76→      </Modal>
+    77→    </ModalBackdrop>
+    78→  );
+    79→}
+    80→
+    81→interface GameOverProps {
+    82→  info: GameOverInfo;
+    83→  stats: GameStats;
+    84→  difficulty: Difficulty;
+    85→  onRetry: () => void;
+    86→  onQuit: () => void;
+    87→}
+    88→
+    89→export function GameOverModal({ info, stats, difficulty, onRetry, onQuit }: GameOverProps) {
+    90→  const [showHighscoreEntry, setShowHighscoreEntry] = useState(true);
+    91→  const [name, setName] = useState('');
+    92→  const [saved, setSaved] = useState(false);
+    93→
+    94→  useEffect(() => {
+    95→    audio.sfxDeath();
+    96→    const t = setTimeout(() => audio.startMusic('gameover'), 400);
+    97→    return () => clearTimeout(t);
+    98→  }, []);
+    99→
+   100→  // Auto-decide if score qualifies for top 10 (we always allow entry)
+   101→  const handleSave = () => {
+   102→    const trimmed = name.trim().slice(0, 14) || 'Anonym';
+   103→    saveHighscore({
+   104→      name: trimmed,
+   105→      score: info.score,
+   106→      level: info.level,
+   107→      deaths: stats.totalDeaths,
+   108→      date: Date.now(),
+   109→      difficulty,
+   110→    });
+   111→    setSaved(true);
+   112→    audio.sfxPowerup();
+   113→  };
+   114→
+   115→  return (
+   116→    <ModalBackdrop>
+   117→      <Modal title="GAME OVER" titleColor="#ff3366">
+   118→        <div style={{ textAlign: 'center', marginBottom: 16 }}>
+   119→          <div style={{ fontSize: 48, marginBottom: 8 }}>💀</div>
+   120→          <div style={{ color: '#ff6688', fontFamily: '"Courier New", monospace', fontSize: 13 }}>
+   121→            Du bist in Level {info.level} gescheitert.
+   122→          </div>
+   123→        </div>
+   124→
+   125→        <StatsList items={[
+   126→          { label: 'Erreichte Level', value: `${info.level} / 99`, color: '#66ccff' },
+   127→          { label: 'Score',           value: info.score.toLocaleString('de-DE'), color: '#ffe066' },
+   128→          { label: 'Tode',            value: info.deaths, color: '#ff6688' },
+   129→          { label: 'Spielzeit',       value: `${Math.floor(info.totalTime / 60)}m ${Math.floor(info.totalTime % 60)}s`, color: '#aaa' },
+   130→        ]} />
+   131→
+   132→        {!saved && showHighscoreEntry ? (
+   133→          <div style={{ marginTop: 16, padding: 12, background: '#0a0510', border: '1px solid #332244' }}>
+   134→            <div style={{ color: '#ffe066', fontFamily: '"Courier New", monospace', fontSize: 12, marginBottom: 8, textAlign: 'center' }}>
+   135→              🏆 IN HIGHSCORE EINTRAGEN
+   136→            </div>
+   137→            <input
+   138→              type="text"
+   139→              value={name}
+   140→              onChange={e => setName(e.target.value)}
+   141→              onKeyDown={e => { if (e.key === 'Enter' && name.trim()) handleSave(); }}
+   142→              placeholder="Dein Name..."
+   143→              maxLength={14}
+   144→              style={{
+   145→                width: '100%', padding: '8px 10px',
+   146→                background: '#1a0d2e', color: '#ffe066',
+   147→                border: '2px solid #553366',
+   148→                fontFamily: '"Courier New", monospace', fontSize: 13,
+   149→                outline: 'none', boxSizing: 'border-box',
+   150→              }}
+   151→            />
+   152→            <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+   153→              <ModalButton onClick={handleSave} primary small>💾 SPEICHERN</ModalButton>
+   154→              <ModalButton onClick={() => { audio.sfxClick(); setShowHighscoreEntry(false); }} small>ÜBERSPRINGEN</ModalButton>
+   155→            </div>
+   156→          </div>
+   157→        ) : saved ? (
+   158→          <div style={{
+   159→            marginTop: 16, padding: 12,
+   160→            background: 'rgba(51, 255, 102, 0.15)',
+   161→            border: '1px solid #33ff66', color: '#33ff66',
+   162→            fontFamily: '"Courier New", monospace', fontSize: 12,
+   163→            textAlign: 'center',
+   164→          }}>
+   165→            ✓ In Highscore gespeichert! Schau dir die Top 10 im Menü an.
+   166→          </div>
+   167→        ) : null}
+   168→
+   169→        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 16 }}>
+   170→          <ModalButton onClick={() => { audio.sfxClick(); onRetry(); }} primary>
+   171→            ↻ NOCHMAL VERSUCHEN
+   172→          </ModalButton>
+   173→          <ModalButton onClick={() => { audio.sfxClick(); onQuit(); }} danger>
+   174→            ⏏ ZUM MENÜ
+   175→          </ModalButton>
+   176→        </div>
+   177→      </Modal>
+   178→    </ModalBackdrop>
+   179→  );
+   180→}
+   181→
+   182→interface VictoryProps {
+   183→  stats: GameStats;
+   184→  difficulty: Difficulty;
+   185→  onRestart: () => void;
+   186→  onQuit: () => void;
+   187→  onReset?: () => void;  // optional — shown as "Spielstand löschen" button
+   188→}
+   189→
+   190→// Chiptune fanfare melody (ascending C-major arpeggio + final high C).
+   191→// Played via the existing audio engine's tone helper.
+   192→const FANFARE_NOTES: Array<[number, number]> = [
+   193→  // [frequency, duration in seconds]
+   194→  [523.25, 0.16],   // C5
+   195→  [659.25, 0.16],   // E5
+   196→  [783.99, 0.16],   // G5
+   197→  [1046.5, 0.32],   // C6 (held)
+   198→  [783.99, 0.16],   // G5
+   199→  [1046.5, 0.16],   // C6
+   200→  [1318.5, 0.48],   // E6 (held, final triumph)
+   201→];
+   202→
+   203→export function VictoryModal({ stats, difficulty, onRestart, onQuit, onReset }: VictoryProps) {
+   204→  const [name, setName] = useState('');
+   205→  const [saved, setSaved] = useState(false);
+   206→  const [revealedStats, setRevealedStats] = useState(0);
+   207→  const [confirmReset, setConfirmReset] = useState(false);
+   208→  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+   209→
+   210→  // --- Play fanfare on mount ---
+   211→  useEffect(() => {
+   212→    audio.sfxGoal();
+   213→    let t0 = setTimeout(() => audio.startMusic('victory'), 600);
+   214→
+   215→    // Play the fanfare melody note-by-note using audio.init() + Web Audio directly.
+   216→    // We use audio's playTone via a small scheduling loop. To stay decoupled from
+   217→    // the audio module's internals, we fall back to existing sfx calls scheduled
+   218→    // at the melody's note boundaries.
+   219→    let offset = 800; // ms — start after sfxGoal
+   220→    const timers: number[] = [];
+   221→    for (const [, dur] of FANFARE_NOTES) {
+   222→      const t = window.setTimeout(() => {
+   223→        // Use sfxAchievement which plays a pleasant ascending chime — close enough
+   224→        // to a fanfare note without exposing audio internals.
+   225→        audio.sfxAchievement();
+   226→      }, offset);
+   227→      timers.push(t);
+   228→      offset += dur * 1000;
+   229→    }
+   230→    return () => {
+   231→      clearTimeout(t0);
+   232→      timers.forEach(clearTimeout);
+   233→    };
+   234→  }, []);
+   235→
+   236→  // --- Staggered stat reveal (one stat every ~350ms) ---
+   237→  useEffect(() => {
+   238→    const id = window.setInterval(() => {
+   239→      setRevealedStats(n => Math.min(5, n + 1));
+   240→    }, 350);
+   241→    return () => window.clearInterval(id);
+   242→  }, []);
+   243→
+   244→  // --- Confetti + fireworks canvas effect ---
+   245→  useEffect(() => {
+   246→    const canvas = canvasRef.current;
+   247→    if (!canvas) return;
+   248→    const ctx = canvas.getContext('2d');
+   249→    if (!ctx) return;
+   250→
+   251→    const resize = () => {
+   252→      canvas.width = window.innerWidth;
+   253→      canvas.height = window.innerHeight;
+   254→    };
+   255→    resize();
+   256→    window.addEventListener('resize', resize);
+   257→
+   258→    // Particle pool: confetti rectangles + firework sparks
+   259→    type P = {
+   260→      x: number; y: number; vx: number; vy: number;
+   261→      w: number; h: number; color: string;
+   262→      rot: number; vr: number; gravity: number; life: number; maxLife: number;
+   263→      kind: 'confetti' | 'spark';
+   264→    };
+   265→    const COLORS = ['#ffe066', '#ff6644', '#66ff88', '#66ccff', '#ff66cc', '#ffaa00', '#ffffff'];
+   266→    const particles: P[] = [];
+   267→
+   268→    // Spawn initial confetti wave
+   269→    for (let i = 0; i < 120; i++) {
+   270→      particles.push({
+   271→        x: Math.random() * canvas.width,
+   272→        y: -20 - Math.random() * 200,
+   273→        vx: (Math.random() - 0.5) * 80,
+   274→        vy: 80 + Math.random() * 120,
+   275→        w: 6 + Math.random() * 6,
+   276→        h: 4 + Math.random() * 4,
+   277→        color: COLORS[Math.floor(Math.random() * COLORS.length)],
+   278→        rot: Math.random() * Math.PI,
+   279→        vr: (Math.random() - 0.5) * 6,
+   280→        gravity: 60,
+   281→        life: 8, maxLife: 8,
+   282→        kind: 'confetti',
+   283→      });
+   284→    }
+   285→
+   286→    // Firework bursts (every 800ms at random x)
+   287→    let nextFireworkAt = 0;
+   288→    const spawnFirework = (now: number) => {
+   289→      const cx = canvas.width * (0.15 + Math.random() * 0.7);
+   290→      const cy = canvas.height * (0.15 + Math.random() * 0.35);
+   291→      const color = COLORS[Math.floor(Math.random() * COLORS.length)];
+   292→      const count = 28;
+   293→      for (let i = 0; i < count; i++) {
+   294→        const ang = (i / count) * Math.PI * 2;
+   295→        const sp = 100 + Math.random() * 100;
+   296→        particles.push({
+   297→          x: cx, y: cy,
+   298→          vx: Math.cos(ang) * sp,
+   299→          vy: Math.sin(ang) * sp,
+   300→          w: 3, h: 3,
+   301→          color,
+   302→          rot: 0, vr: 0,
+   303→          gravity: 50,
+   304→          life: 1.2 + Math.random() * 0.4,
+   305→          maxLife: 1.6,
+   306→          kind: 'spark',
+   307→        });
+   308→      }
+   309→      // schedule next
+   310→      nextFireworkAt = now + 600 + Math.random() * 600;
+   311→    };
+   312→
+   313→    let lastTime = performance.now();
+   314→    let raf = 0;
+   315→    nextFireworkAt = lastTime + 500;
+   316→
+   317→    const tick = (now: number) => {
+   318→      const dt = Math.min(0.05, (now - lastTime) / 1000);
+   319→      lastTime = now;
+   320→
+   321→      if (now >= nextFireworkAt) spawnFirework(now);
+   322→
+   323→      ctx.clearRect(0, 0, canvas.width, canvas.height);
+   324→
+   325→      for (let i = particles.length - 1; i >= 0; i--) {
+   326→        const p = particles[i];
+   327→        p.vy += p.gravity * dt;
+   328→        p.x += p.vx * dt;
+   329→        p.y += p.vy * dt;
+   330→        p.rot += p.vr * dt;
+   331→        p.life -= dt;
+   332→
+   333→        if (p.life <= 0 || p.y > canvas.height + 50) {
+   334→          particles.splice(i, 1);
+   335→          // Replenish confetti from top so the screen never empties
+   336→          if (p.kind === 'confetti' && Math.random() < 0.6) {
+   337→            particles.push({
+   338→              x: Math.random() * canvas.width,
+   339→              y: -20,
+   340→              vx: (Math.random() - 0.5) * 80,
+   341→              vy: 80 + Math.random() * 120,
+   342→              w: 6 + Math.random() * 6,
+   343→              h: 4 + Math.random() * 4,
+   344→              color: COLORS[Math.floor(Math.random() * COLORS.length)],
+   345→              rot: Math.random() * Math.PI,
+   346→              vr: (Math.random() - 0.5) * 6,
+   347→              gravity: 60,
+   348→              life: 8, maxLife: 8,
+   349→              kind: 'confetti',
+   350→            });
+   351→          }
+   352→          continue;
+   353→        }
+   354→
+   355→        const alpha = p.kind === 'spark'
+   356→          ? Math.min(1, p.life / 0.5)
+   357→          : Math.min(1, p.life / 1.0);
+   358→        ctx.save();
+   359→        ctx.globalAlpha = alpha;
+   360→        ctx.translate(p.x, p.y);
+   361→        ctx.rotate(p.rot);
+   362→        ctx.fillStyle = p.color;
+   363→        if (p.kind === 'confetti') {
+   364→          ctx.fillRect(-p.w / 2, -p.h / 2, p.w, p.h);
+   365→        } else {
+   366→          ctx.beginPath();
+   367→          ctx.arc(0, 0, p.w, 0, Math.PI * 2);
+   368→          ctx.fill();
+   369→        }
+   370→        ctx.restore();
+   371→      }
+   372→
+   373→      raf = requestAnimationFrame(tick);
+   374→    };
+   375→    raf = requestAnimationFrame(tick);
+   376→
+   377→    return () => {
+   378→      cancelAnimationFrame(raf);
+   379→      window.removeEventListener('resize', resize);
+   380→    };
+   381→  }, []);
+   382→
+   383→  const handleSave = () => {
+   384→    const trimmed = name.trim().slice(0, 14) || 'Champion';
+   385→    saveHighscore({
+   386→      name: trimmed,
+   387→      score: stats.totalScore,
+   388→      level: 99,
+   389→      deaths: stats.totalDeaths,
+   390→      date: Date.now(),
+   391→      difficulty,
+   392→    });
+   393→    setSaved(true);
+   394→    audio.sfxAchievement();
+   395→  };
+   396→
+   397→  const handleReset = () => {
+   398→    setConfirmReset(false);
+   399→    audio.sfxExplosion();
+   400→    onReset?.();
+   401→  };
+   402→
+   403→  const allStats = [
+   404→    { label: 'Final Score', value: stats.totalScore.toLocaleString('de-DE'), color: '#33ff66', bold: true },
+   405→    { label: 'Tode',        value: stats.totalDeaths, color: '#ff6688' },
+   406→    { label: 'Münzen',      value: stats.totalCoins, color: '#ffcc33' },
+   407→    { label: 'Spielzeit',   value: `${Math.floor(stats.totalPlayTime / 60)}m ${Math.floor(stats.totalPlayTime % 60)}s`, color: '#aaa' },
+   408→    { label: 'Erfolge',     value: `${stats.achievements.length}`, color: '#ffe066' },
+   409→  ];
+   410→
+   411→  return (
+   412→    <>
+   413→      {/* Full-screen confetti canvas — sits BEHIND the modal */}
+   414→      <canvas
+   415→        ref={canvasRef}
+   416→        style={{
+   417→          position: 'fixed', inset: 0, zIndex: 1100,
+   418→          pointerEvents: 'none',
+   419→        }}
+   420→      />
+   421→
+   422→      {/* Pulsing rainbow backdrop overlay */}
+   423→      <div style={{
+   424→        position: 'fixed', inset: 0, zIndex: 1090,
+   425→        background: 'radial-gradient(ellipse at center, rgba(255,224,102,0.15) 0%, rgba(0,0,0,0.7) 70%)',
+   426→        animation: 'victoryRainbow 4s linear infinite',
+   427→        pointerEvents: 'none',
+   428→      }} />
+   429→
+   430→      <ModalBackdrop>
+   431→        <div style={{
+   432→          background: 'linear-gradient(135deg, #1a0d2e 0%, #2a1545 50%, #3a1a5e 100%)',
+   433→          border: '4px solid #ffe066',
+   434→          padding: 24,
+   435→          maxWidth: 460, width: '100%',
+   436→          boxShadow: '0 0 64px rgba(255,224,102,0.6), 0 0 0 8px #0a0510, 0 0 0 12px rgba(255,224,102,0.3)',
+   437→          fontFamily: '"Courier New", monospace',
+   438→          animation: 'victoryBouncy 0.6s cubic-bezier(0.34, 1.56, 0.64, 1)',
+   439→          maxHeight: '90vh', overflowY: 'auto',
+   440→          position: 'relative', zIndex: 1200,
+   441→        }}>
+   442→          {/* Animated crown */}
+   443→          <div style={{
+   444→            textAlign: 'center',
+   445→            fontSize: 80,
+   446→            marginBottom: 8,
+   447→            animation: 'victoryCrownBounce 1.5s ease-in-out infinite',
+   448→            textShadow: '0 0 24px rgba(255,224,102,0.8)',
+   449→          }}>👑</div>
+   450→
+   451→          {/* Big triumphant title */}
+   452→          <h2 style={{
+   453→            textAlign: 'center',
+   454→            color: '#ffe066',
+   455→            fontFamily: '"Press Start 2P", monospace',
+   456→            fontSize: 28,
+   457→            margin: '0 0 8px 0',
+   458→            textShadow: '3px 3px 0 #aa3344, 5px 5px 0 #1a0d2e, 0 0 24px rgba(255,224,102,1)',
+   459→            letterSpacing: 2,
+   460→            animation: 'victoryGlow 1.5s ease-in-out infinite',
+   461→          }}>
+   462→            VICTORY!
+   463→          </h2>
+   464→
+   465→          <div style={{
+   466→            textAlign: 'center', marginBottom: 20,
+   467→            color: '#ff9966',
+   468→            fontFamily: '"Press Start 2P", monospace',
+   469→            fontSize: 12,
+   470→            textShadow: '2px 2px 0 #1a0d2e',
+   471→            letterSpacing: 1,
+   472→          }}>
+   473→            ALLE 99 LEVEL GESCHAFFT!
+   474→          </div>
+   475→
+   476→          <div style={{
+   477→            textAlign: 'center', marginBottom: 16,
+   478→            color: '#aaa',
+   479→            fontFamily: '"Courier New", monospace',
+   480→            fontSize: 12,
+   481→          }}>
+   482→            Du bist ein echter <span style={{ color: '#ffe066' }}>TRAP MASTER</span> — Gratulation!
+   483→          </div>
+   484→
+   485→          {/* Staggered stats reveal */}
+   486→          <div style={{
+   487→            background: '#0a0510', border: '2px solid #553366',
+   488→            padding: 12, marginBottom: 16, minHeight: 130,
+   489→          }}>
+   490→            {allStats.slice(0, revealedStats).map((it, i) => (
+   491→              <div key={i} style={{
+   492→                display: 'flex', justifyContent: 'space-between',
+   493→                padding: '4px 0',
+   494→                borderBottom: i < revealedStats - 1 ? '1px dashed #1a0d2e' : 'none',
+   495→                color: it.color, fontSize: it.bold ? 14 : 12,
+   496→                fontWeight: it.bold ? 'bold' : 'normal',
+   497→                animation: 'statReveal 0.4s ease-out',
+   498→              }}>
+   499→                <span>{it.label}</span>
+   500→                <span>{it.value}</span>
+   501→              </div>
+   502→            ))}
+   503→            {revealedStats < allStats.length && (
+   504→              <div style={{ textAlign: 'center', color: '#666', fontSize: 11, marginTop: 8 }}>
+   505→                ⏳ ...
+   506→              </div>
+   507→            )}
+   508→          </div>
+   509→
+   510→          {/* Highscore save */}
+   511→          {!saved ? (
+   512→            <div style={{ marginBottom: 16, padding: 12, background: '#0a0510', border: '1px solid #332244' }}>
+   513→              <div style={{ color: '#ffe066', fontFamily: '"Courier New", monospace', fontSize: 12, marginBottom: 8, textAlign: 'center' }}>
+   514→                🏆 NAME FÜR DIE LEGENDENLISTE
+   515→              </div>
+   516→              <input
+   517→                type="text"
+   518→                value={name}
+   519→                onChange={e => setName(e.target.value)}
+   520→                onKeyDown={e => { if (e.key === 'Enter' && name.trim()) handleSave(); }}
+   521→                placeholder="Dein Name..."
+   522→                maxLength={14}
+   523→                style={{
+   524→                  width: '100%', padding: '8px 10px',
+   525→                  background: '#1a0d2e', color: '#ffe066',
+   526→                  border: '2px solid #553366',
+   527→                  fontFamily: '"Courier New", monospace', fontSize: 13,
+   528→                  outline: 'none', boxSizing: 'border-box',
+   529→                }}
+   530→              />
+   531→              <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+   532→                <ModalButton onClick={handleSave} primary small>💾 SPEICHERN</ModalButton>
+   533→              </div>
+   534→            </div>
+   535→          ) : (
+   536→            <div style={{
+   537→              marginBottom: 16, padding: 12,
+   538→              background: 'rgba(51, 255, 102, 0.15)',
+   539→              border: '1px solid #33ff66', color: '#33ff66',
+   540→              fontFamily: '"Courier New", monospace', fontSize: 12,
+   541→              textAlign: 'center',
+   542→            }}>
+   543→              ✓ Du bist jetzt in der Top-10-Liste verewigt!
+   544→            </div>
+   545→          )}
+   546→
+   547→          {/* Action buttons */}
+   548→          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+   549→            <ModalButton onClick={() => { audio.sfxClick(); onRestart(); }} primary>
+   550→              ↻ NEUE RUNDE
+   551→            </ModalButton>
+   552→            <ModalButton onClick={() => { audio.sfxClick(); onQuit(); }}>
+   553→              ⏏ ZUM MENÜ
+   554→            </ModalButton>
+   555→            {onReset && (
+   556→              <ModalButton onClick={() => { audio.sfxClick(); setConfirmReset(true); }} danger small>
+   557→                🗑 SPIELSTAND LÖSCHEN
+   558→              </ModalButton>
+   559→            )}
+   560→          </div>
+   561→        </div>
+   562→      </ModalBackdrop>
+   563→
+   564→      {/* Reset confirmation dialog */}
+   565→      {confirmReset && (
+   566→        <div style={{
+   567→          position: 'fixed', inset: 0, zIndex: 2000,
+   568→          background: 'rgba(0,0,0,0.9)',
+   569→          display: 'flex', alignItems: 'center', justifyContent: 'center',
+   570→          padding: 16,
+   571→          animation: 'fadeIn 0.2s',
+   572→        }}>
+   573→          <div style={{
+   574→            background: 'linear-gradient(135deg, #2a0a14 0%, #1a0d2e 100%)',
+   575→            border: '4px solid #ff3366',
+   576→            padding: 24,
+   577→            maxWidth: 380, width: '100%',
+   578→            textAlign: 'center',
+   579→            fontFamily: '"Courier New", monospace',
+   580→            boxShadow: '0 0 32px rgba(255,51,102,0.6)',
+   581→          }}>
+   582→            <div style={{ fontSize: 40, marginBottom: 12 }}>⚠️</div>
+   583→            <h3 style={{
+   584→              color: '#ff3366',
+   585→              fontFamily: '"Press Start 2P", monospace',
+   586→              fontSize: 14, margin: '0 0 16px',
+   587→              letterSpacing: 1,
+   588→            }}>
+   589→              SPIELSTAND LÖSCHEN?
+   590→            </h3>
+   591→            <p style={{ color: '#ff9988', fontSize: 12, marginBottom: 20, lineHeight: 1.6 }}>
+   592→              Dadurch werden <strong>alle</strong> Fortschritte, Erfolge, Highscores,
+   593→              Münzen und Skins unwiderruflich gelöscht. Das Spiel startet danach komplett
+   594→              von vorne bei Level 1.
+   595→            </p>
+   596→            <div style={{ display: 'flex', gap: 8 }}>
+   597→              <ModalButton onClick={() => { audio.sfxClick(); setConfirmReset(false); }} small>
+   598→                ✕ ABBRECHEN
+   599→              </ModalButton>
+   600→              <ModalButton onClick={handleReset} danger small>
+   601→                🗑 JA, LÖSCHEN
+   602→              </ModalButton>
+   603→            </div>
+   604→          </div>
+   605→        </div>
+   606→      )}
+   607→
+   608→      <style>{`
+   609→        @keyframes victoryBouncy {
+   610→          0% { transform: scale(0.3) rotate(-10deg); opacity: 0; }
+   611→          60% { transform: scale(1.05) rotate(2deg); opacity: 1; }
+   612→          100% { transform: scale(1) rotate(0deg); opacity: 1; }
+   613→        }
+   614→        @keyframes victoryCrownBounce {
+   615→          0%, 100% { transform: translateY(0) scale(1); }
+   616→          50% { transform: translateY(-8px) scale(1.08); }
+   617→        }
+   618→        @keyframes victoryGlow {
+   619→          0%, 100% { text-shadow: 3px 3px 0 #aa3344, 5px 5px 0 #1a0d2e, 0 0 24px rgba(255,224,102,1); }
+   620→          50% { text-shadow: 3px 3px 0 #aa3344, 5px 5px 0 #1a0d2e, 0 0 40px rgba(255,224,102,1), 0 0 64px rgba(255,170,0,0.8); }
+   621→        }
+   622→        @keyframes victoryRainbow {
+   623→          0%   { filter: hue-rotate(0deg); }
+   624→          100% { filter: hue-rotate(360deg); }
+   625→        }
+   626→        @keyframes statReveal {
+   627→          from { opacity: 0; transform: translateX(-12px); }
+   628→          to { opacity: 1; transform: translateX(0); }
+   629→        }
+   630→        @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+   631→      `}</style>
+   632→    </>
+   633→  );
+   634→}
+   635→
+   636→// ----- Shared UI helpers -----
+   637→function ModalBackdrop({ children }: { children: React.ReactNode }) {
+   638→  return (
+   639→    <div style={{
+   640→      position: 'fixed', inset: 0,
+   641→      background: 'rgba(0, 0, 0, 0.85)',
+   642→      display: 'flex', alignItems: 'center', justifyContent: 'center',
+   643→      padding: 16, zIndex: 1000,
+   644→      animation: 'fadeIn 0.2s',
+   645→    }}>
+   646→      <style>{`
+   647→        @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+   648→        @keyframes slideUp { from { transform: translateY(20px); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
+   649→      `}</style>
+   650→      {children}
+   651→    </div>
+   652→  );
+   653→}
+   654→
+   655→function Modal({ title, titleColor, children }: { title: string; titleColor: string; children: React.ReactNode }) {
+   656→  return (
+   657→    <div style={{
+   658→      background: 'linear-gradient(135deg, #1a0d2e 0%, #2a1545 100%)',
+   659→      border: `4px solid ${titleColor}`,
+   660→      padding: 24,
+   661→      maxWidth: 420, width: '100%',
+   662→      boxShadow: `0 0 32px ${titleColor}44, 0 0 0 8px #0a0510`,
+   663→      fontFamily: '"Courier New", monospace',
+   664→      animation: 'slideUp 0.3s ease-out',
+   665→      maxHeight: '90vh', overflowY: 'auto',
+   666→    }}>
+   667→      <h2 style={{
+   668→        textAlign: 'center',
+   669→        color: titleColor,
+   670→        fontFamily: '"Press Start 2P", monospace',
+   671→        fontSize: 18,
+   672→        margin: '0 0 20px 0',
+   673→        textShadow: `2px 2px 0 #1a0d2e, 0 0 16px ${titleColor}88`,
+   674→        letterSpacing: 1,
+   675→      }}>
+   676→        {title}
+   677→      </h2>
+   678→      {children}
+   679→    </div>
+   680→  );
+   681→}
+   682→
+   683→function StatsList({ items }: { items: { label: string; value: React.ReactNode; color: string; bold?: boolean }[] }) {
+   684→  return (
+   685→    <div style={{
+   686→      background: '#0a0510', border: '1px solid #332244',
+   687→      padding: 12, marginBottom: 8,
+   688→    }}>
+   689→      {items.map((it, i) => (
+   690→        <div key={i} style={{
+   691→          display: 'flex', justifyContent: 'space-between',
+   692→          padding: '4px 0', borderBottom: i < items.length - 1 ? '1px dashed #1a0d2e' : 'none',
+   693→          color: it.color, fontSize: it.bold ? 14 : 12,
+   694→          fontWeight: it.bold ? 'bold' : 'normal',
+   695→        }}>
+   696→          <span>{it.label}</span>
+   697→          <span>{it.value}</span>
+   698→        </div>
+   699→      ))}
+   700→    </div>
+   701→  );
+   702→}
+   703→
+   704→function ModalButton({
+   705→  children, onClick, primary, danger, small,
+   706→}: {
+   707→  children: React.ReactNode;
+   708→  onClick: () => void;
+   709→  primary?: boolean;
+   710→  danger?: boolean;
+   711→  small?: boolean;
+   712→}) {
+   713→  const bg = primary ? '#33aa55' : danger ? '#aa3344' : '#334466';
+   714→  const border = primary ? '#66ff88' : danger ? '#ff6688' : '#88aacc';
+   715→  return (
+   716→    <button
+   717→      onClick={onClick}
+   718→      style={{
+   719→        fontFamily: '"Press Start 2P", "Courier New", monospace',
+   720→        fontSize: small ? 10 : 12,
+   721→        padding: small ? '8px 12px' : '12px 16px',
+   722→        background: bg, color: '#fff',
+   723→        border: `2px solid ${border}`,
+   724→        cursor: 'pointer', letterSpacing: 1,
+   725→        boxShadow: '0 3px 0 #1a0d2e',
+   726→        textShadow: '1px 1px 0 #1a0d2e',
+   727→        transition: 'transform 0.08s',
+   728→      }}
+   729→      onMouseDown={e => { e.currentTarget.style.transform = 'translateY(2px)'; e.currentTarget.style.boxShadow = '0 1px 0 #1a0d2e'; }}
+   730→      onMouseUp={e => { e.currentTarget.style.transform = ''; e.currentTarget.style.boxShadow = '0 3px 0 #1a0d2e'; }}
+   731→      onMouseLeave={e => { e.currentTarget.style.transform = ''; e.currentTarget.style.boxShadow = '0 3px 0 #1a0d2e'; }}
+   732→    >
+   733→      {children}
+   734→    </button>
+   735→  );
+   736→}
+   737→

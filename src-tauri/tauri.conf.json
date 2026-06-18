@@ -1,0 +1,71 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Trap Quest",
+  "version": "1.0.0",
+  "identifier": "com.trapquest.game",
+  "build": {
+    "frontendDist": "../out",
+    "devUrl": "http://localhost:3000",
+    "beforeDevCommand": "bun run dev",
+    "beforeBuildCommand": "bun run build:static"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "Trap Quest",
+        "width": 1280,
+        "height": 720,
+        "minWidth": 800,
+        "minHeight": 600,
+        "resizable": true,
+        "fullscreen": false,
+        "center": true,
+        "decorations": true,
+        "transparent": false,
+        "theme": "Dark",
+        "backgroundColor": "#0a0510"
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' data: blob: asset: http://asset.localhost; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self' ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["msi", "nsis", "app"],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "resources": [],
+    "externalBin": [],
+    "copyright": "© 2026 Trap Quest Studios",
+    "category": "Game",
+    "shortDescription": "Retro trap-platformer with 99 levels.",
+    "longDescription": "Trap Quest is a brutally hard retro platformer inspired by Trap Adventure. 99 procedurally-generated levels, 17 trap types, 9 boss tiers, chiptune soundtrack, achievements, a skin shop, and the relentless Jäger who hunts you down when you dawdle.",
+    "publisher": "Trap Quest Studios",
+    "windows": {
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper"
+      },
+      "allowDowngrades": true,
+      "certificateThumbprint": null,
+      "digestAlgorithm": "sha256",
+      "timestampUrl": "http://timestamp.sectigo.com",
+      "wix": {
+        "language": ["en-US", "de-DE"],
+        "template": null
+      },
+      "nsis": {
+        "installerIcon": "icons/icon.ico",
+        "installMode": "currentUser",
+        "languages": ["English", "German"],
+        "displayLanguageSelector": true
+      }
+    }
+  },
+  "plugins": {}
+}

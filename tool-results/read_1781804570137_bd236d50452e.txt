@@ -1,0 +1,745 @@
+     1→'use client';
+     2→
+     3→// ===========================================================================
+     4→// TRAP QUEST - Main game canvas component
+     5→// ===========================================================================
+     6→import { useEffect, useRef, useCallback, useState } from 'react';
+     7→import type { GameSettings, GameStats } from '@/lib/game/types';
+     8→import { getLevel, TOTAL_LEVELS } from '@/lib/game/levels';
+     9→import {
+    10→  createEngine, update, setViewport,
+    11→  cheatSkipLevel, cheatGodMode, cheatAddLives, cheatAddCoins,
+    12→  type EngineState, type InputState, type EngineCallbacks,
+    13→} from '@/lib/game/engine';
+    14→import { render } from '@/lib/game/renderer';
+    15→import { audio } from '@/lib/game/audio';
+    16→import { DIFFICULTY_MULT, saveProgress } from '@/lib/game/storage';
+    17→
+    18→interface Props {
+    19→  startLevel: number;          // 0-indexed
+    20→  settings: GameSettings;
+    21→  stats: GameStats;
+    22→  onStatsUpdate: (patch: Partial<GameStats>) => void;
+    23→  onAchievement: (id: string) => void;
+    24→  onExit: () => void;
+    25→  onLevelComplete: (info: LevelCompleteInfo) => void;
+    26→  onGameOver: (info: GameOverInfo) => void;
+    27→  onVictory: () => void;
+    28→}
+    29→
+    30→export interface LevelCompleteInfo {
+    31→  level: number;
+    32→  time: number;
+    33→  coins: number;
+    34→  deaths: number;
+    35→  score: number;
+    36→  totalScore: number;
+    37→}
+    38→export interface GameOverInfo {
+    39→  level: number;
+    40→  score: number;
+    41→  deaths: number;
+    42→  totalTime: number;
+    43→}
+    44→
+    45→const VIEW_W_DESKTOP = 1280;
+    46→const VIEW_H_DESKTOP = 720;
+    47→const VIEW_W_MOBILE_PORT = 540;
+    48→const VIEW_H_MOBILE_PORT = 720;
+    49→const VIEW_W_MOBILE_LAND = 960;
+    50→const VIEW_H_MOBILE_LAND = 540;
+    51→
+    52→type LayoutMode = 'desktop' | 'mobile-portrait' | 'mobile-landscape';
+    53→
+    54→interface ViewInfo {
+    55→  w: number;
+    56→  h: number;
+    57→  layout: LayoutMode;
+    58→  isTouch: boolean;
+    59→}
+    60→
+    61→function detectTouch(): boolean {
+    62→  if (typeof window === 'undefined') return false;
+    63→  return (
+    64→    'ontouchstart' in window ||
+    65→    navigator.maxTouchPoints > 0 ||
+    66→    window.matchMedia('(hover: none) and (pointer: coarse)').matches
+    67→  );
+    68→}
+    69→
+    70→/**
+    71→ * Auto-detect the best canvas layout for the current device & orientation.
+    72→ *  - Desktop (wide + mouse):        16:9 at 1280×720 internal
+    73→ *  - Mobile portrait:               3:4 at 540×720 internal
+    74→ *  - Mobile landscape:              16:9 at 960×540 internal (lighter for GPUs)
+    75→ */
+    76→function pickViewSize(): ViewInfo {
+    77→  if (typeof window === 'undefined') {
+    78→    return { w: VIEW_W_DESKTOP, h: VIEW_H_DESKTOP, layout: 'desktop', isTouch: false };
+    79→  }
+    80→  const vw = window.innerWidth;
+    81→  const vh = window.innerHeight;
+    82→  const isTouch = detectTouch();
+    83→  const portrait = vh > vw;
+    84→
+    85→  // Mobile portrait: tall narrow screen with touch
+    86→  if (isTouch && portrait && vw < 900) {
+    87→    return { w: VIEW_W_MOBILE_PORT, h: VIEW_H_MOBILE_PORT, layout: 'mobile-portrait', isTouch };
+    88→  }
+    89→  // Mobile landscape: short wide screen with touch
+    90→  if (isTouch && !portrait && vh < 600) {
+    91→    return { w: VIEW_W_MOBILE_LAND, h: VIEW_H_MOBILE_LAND, layout: 'mobile-landscape', isTouch };
+    92→  }
+    93→  // Desktop / tablet / anything else: 16:9
+    94→  return { w: VIEW_W_DESKTOP, h: VIEW_H_DESKTOP, layout: 'desktop', isTouch };
+    95→}
+    96→
+    97→export default function GameCanvas({
+    98→  startLevel, settings, stats, onStatsUpdate, onAchievement, onExit,
+    99→  onLevelComplete, onGameOver, onVictory,
+   100→}: Props) {
+   101→  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+   102→  const engineRef = useRef<EngineState | null>(null);
+   103→  const inputRef = useRef<InputState>({
+   104→    left: false, right: false, up: false, down: false,
+   105→    jump: false, jumpPressed: false, sprint: false,
+   106→  });
+   107→  const rafRef = useRef<number | null>(null);
+   108→  const lastTimeRef = useRef<number>(0);
+   109→  const pausedRef = useRef<boolean>(false);
+   110→  const completedRef = useRef<boolean>(false);
+   111→  const levelStartScoreRef = useRef<number>(0);
+   112→  const noDeathStreakRef = useRef<number>(0);
+   113→  const totalTimeRef = useRef<number>(0);
+   114→
+   115→  // Fresh snapshot of stats/settings/refs for callbacks
+   116→  const statsRef = useRef(stats);
+   117→  const settingsRef = useRef(settings);
+   118→  useEffect(() => { statsRef.current = stats; }, [stats]);
+   119→  useEffect(() => { settingsRef.current = settings; }, [settings]);
+   120→
+   121→  const cbRef = useRef<EngineCallbacks>({});
+   122→  const cbIdRef = useRef(0);
+   123→
+   124→  // Build the callbacks object that the engine will use.
+   125→  // We rebuild it whenever stats change so closures see fresh values.
+   126→  useEffect(() => {
+   127→    const cb: EngineCallbacks = {
+   128→      onDeath: (cause) => {
+   129→        const idx = engineRef.current?.level.index ?? 0;
+   130→        const cur = statsRef.current;
+   131→        onStatsUpdate({
+   132→          totalDeaths: cur.totalDeaths + 1,
+   133→          levelDeaths: { ...cur.levelDeaths, [idx]: (cur.levelDeaths[idx] ?? 0) + 1 },
+   134→        });
+   135→        if ((cur.levelDeaths[idx] ?? 0) + 1 >= 10) onAchievement('death_10');
+   136→        if (cur.totalDeaths + 1 >= 100) onAchievement('death_100');
+   137→        onAchievement('first_death');
+   138→        noDeathStreakRef.current = 0;
+   139→      },
+   140→      onLevelComplete: (timeSec, coins, deaths) => {
+   141→        if (completedRef.current) return;
+   142→        completedRef.current = true;
+   143→        const eng = engineRef.current!;
+   144→        const idx = eng.level.index;
+   145→        const mult = DIFFICULTY_MULT[settingsRef.current.difficulty];
+   146→        const timeBonus = Math.max(0, Math.floor((eng.level.timeLimit - timeSec) * 5));
+   147→        const noDeathBonus = deaths === 0 ? 100 : 0;
+   148→        const levelBonus = (idx + 1) * 20 * mult.score;
+   149→        const earned = coins * 10 + timeBonus + noDeathBonus + levelBonus;
+   150→        const newTotalScore = levelStartScoreRef.current + earned;
+   151→        const cur = statsRef.current;
+   152→
+   153→        onStatsUpdate({
+   154→          totalScore: newTotalScore,
+   155→          highestLevel: Math.max(cur.highestLevel, idx + 2),
+   156→          gamesCompleted: cur.gamesCompleted + (idx === TOTAL_LEVELS - 1 ? 1 : 0),
+   157→          levelBestTime: {
+   158→            ...cur.levelBestTime,
+   159→            [idx]: cur.levelBestTime[idx] !== undefined
+   160→              ? Math.min(cur.levelBestTime[idx], timeSec)
+   161→              : timeSec,
+   162→          },
+   163→        });
+   164→
+   165→        if (timeSec < 10) onAchievement('speed_run');
+   166→        if (deaths === 0) {
+   167→          noDeathStreakRef.current += 1;
+   168→          if (noDeathStreakRef.current >= 5) onAchievement('no_death_5');
+   169→        } else {
+   170→          noDeathStreakRef.current = 0;
+   171→        }
+   172→
+   173→        if (idx + 1 >= 10) onAchievement('level_10');
+   174→        if (idx + 1 >= 25) onAchievement('level_25');
+   175→        if (idx + 1 >= 50) onAchievement('level_50');
+   176→        if (idx + 1 >= 75) onAchievement('level_75');
+   177→        if (idx + 1 >= 99) {
+   178→          onAchievement('level_99');
+   179→          onAchievement(`complete_${settingsRef.current.difficulty}`);
+   180→        }
+   181→        onAchievement('first_level');
+   182→
+   183→        saveProgress(Math.min(99, idx + 2));
+   184→
+   185→        if (idx + 1 >= TOTAL_LEVELS) {
+   186→          onVictory();
+   187→        } else {
+   188→          onLevelComplete({
+   189→            level: idx + 1,
+   190→            time: timeSec,
+   191→            coins,
+   192→            deaths,
+   193→            score: earned,
+   194→            totalScore: newTotalScore,
+   195→          });
+   196→        }
+   197→      },
+   198→      onCollect: (type) => {
+   199→        const cur = statsRef.current;
+   200→        if (type === 'coin') {
+   201→          onStatsUpdate({ totalCoins: cur.totalCoins + 1 });
+   202→          if (cur.totalCoins + 1 >= 100) onAchievement('coin_100');
+   203→          if (cur.totalCoins + 1 >= 500) onAchievement('coin_500');
+   204→        } else if (type === 'gem') {
+   205→          onStatsUpdate({ totalGems: cur.totalGems + 1 });
+   206→          if (cur.totalGems + 1 >= 50) onAchievement('gem_50');
+   207→        }
+   208→      },
+   209→      onPowerup: (type) => {
+   210→        const cur = statsRef.current;
+   211→        if (type === 'shield_save') {
+   212→          onAchievement('shield_save');
+   213→          return;
+   214→        }
+   215→        onStatsUpdate({ totalPowerups: cur.totalPowerups + 1 });
+   216→        if (cur.totalPowerups + 1 >= 10) onAchievement('powerup_10');
+   217→      },
+   218→      onGameOver: (score, level, deaths) => {
+   219→        onGameOver({
+   220→          level, score, deaths,
+   221→          totalTime: totalTimeRef.current,
+   222→        });
+   223→      },
+   224→      onLoseLife: () => {},
+   225→    };
+   226→    cbRef.current = cb;
+   227→    cbIdRef.current++;
+   228→  }, [stats, onStatsUpdate, onAchievement, onLevelComplete, onGameOver, onVictory]);
+   229→
+   230→  const [paused, setPaused] = useState(false);
+   231→  const [showHint, setShowHint] = useState<string | null>(null);
+   232→  const [levelName, setLevelName] = useState<string>('');
+   233→  const [levelIdx, setLevelIdx] = useState<number>(startLevel);
+   234→  const [view, setView] = useState<ViewInfo>(() => pickViewSize());
+   235→  const [isFullscreen, setIsFullscreen] = useState(false);
+   236→
+   237→  // ---------- Fullscreen handling ----------
+   238→  const toggleFullscreen = useCallback(async () => {
+   239→    try {
+   240→      const root = document.querySelector('.trap-quest-game') as HTMLElement | null;
+   241→      const target = root ?? document.documentElement;
+   242→      if (!document.fullscreenElement) {
+   243→        await target.requestFullscreen();
+   244→      } else {
+   245→        await document.exitFullscreen();
+   246→      }
+   247→    } catch {
+   248→      // Some browsers (iOS Safari) don't support Fullscreen API — ignore.
+   249→    }
+   250→  }, []);
+   251→
+   252→  useEffect(() => {
+   253→    const onFsChange = () => setIsFullscreen(!!document.fullscreenElement);
+   254→    document.addEventListener('fullscreenchange', onFsChange);
+   255→    return () => document.removeEventListener('fullscreenchange', onFsChange);
+   256→  }, []);
+   257→
+   258→  // ---------- Load level ----------
+   259→  const loadLevel = useCallback((idx: number) => {
+   260→    const lvl = getLevel(idx);
+   261→    const eng = createEngine(lvl, settingsRef.current.difficulty, {});
+   262→    setViewport(eng, view.w, view.h);
+   263→    engineRef.current = eng;
+   264→    levelStartScoreRef.current = statsRef.current.totalScore;
+   265→    completedRef.current = false;
+   266→    setLevelName(lvl.name);
+   267→    setLevelIdx(idx);
+   268→    setShowHint(lvl.hint ?? null);
+   269→    if (settingsRef.current.musicOn) audio.startMusic('game');
+   270→    if (lvl.hint) {
+   271→      window.setTimeout(() => setShowHint(null), 6000);
+   272→    }
+   273→  }, [view.w, view.h]);
+   274→
+   275→  const loadLevelRef = useRef(loadLevel);
+   276→  useEffect(() => { loadLevelRef.current = loadLevel; }, [loadLevel]);
+   277→
+   278→  // Track viewport changes — auto-adapt canvas to device + orientation
+   279→  useEffect(() => {
+   280→    const onResize = () => {
+   281→      const next = pickViewSize();
+   282→      setView(prev => {
+   283→        if (prev.w === next.w && prev.h === next.h && prev.layout === next.layout) return prev;
+   284→        return next;
+   285→      });
+   286→    };
+   287→    onResize();
+   288→    window.addEventListener('resize', onResize);
+   289→    window.addEventListener('orientationchange', onResize);
+   290→    return () => {
+   291→      window.removeEventListener('resize', onResize);
+   292→      window.removeEventListener('orientationchange', onResize);
+   293→    };
+   294→  }, []);
+   295→
+   296→  // When view size changes, update the engine viewport so the camera adapts.
+   297→  useEffect(() => {
+   298→    const eng = engineRef.current;
+   299→    if (eng) setViewport(eng, view.w, view.h);
+   300→  }, [view]);
+   301→
+   302→  // ---------- Init audio & load initial level ----------
+   303→  useEffect(() => {
+   304→    audio.init();
+   305→    audio.setMusicVolume(settings.musicVolume);
+   306→    audio.setSfxVolume(settings.sfxVolume);
+   307→    audio.setMusicOn(settings.musicOn);
+   308→    audio.setSfxOn(settings.sfxOn);
+   309→    loadLevel(startLevel);
+   310→    return () => { audio.stopMusic(); };
+   311→    // eslint-disable-next-line react-hooks/exhaustive-deps
+   312→  }, []);
+   313→
+   314→  // ---------- Game loop ----------
+   315→  // Use a ref so the loop reads the latest view size without re-creating itself.
+   316→  const viewRef = useRef(view);
+   317→  useEffect(() => { viewRef.current = view; }, [view]);
+   318→
+   319→  useEffect(() => {
+   320→    const canvas = canvasRef.current;
+   321→    if (!canvas) return;
+   322→    const ctx = canvas.getContext('2d');
+   323→    if (!ctx) return;
+   324→    ctx.imageSmoothingEnabled = false;
+   325→
+   326→    const loop = (now: number) => {
+   327→      const eng = engineRef.current;
+   328→      if (!eng) {
+   329→        rafRef.current = requestAnimationFrame(loop);
+   330→        return;
+   331→      }
+   332→      const dt = Math.min(0.033, (now - lastTimeRef.current) / 1000);
+   333→      lastTimeRef.current = now;
+   334→
+   335→      if (!pausedRef.current && !completedRef.current) {
+   336→        totalTimeRef.current += dt;
+   337→        // Reset jumpPressed flag after use
+   338→        const inp = inputRef.current;
+   339→        update(eng, dt, inp, cbRef.current);
+   340→        inp.jumpPressed = false;
+   341→      }
+   342→
+   343→      // Time limit check
+   344→      if (!pausedRef.current && eng.levelTime >= eng.level.timeLimit && !eng.failed && !completedRef.current) {
+   345→        eng.player.alive = false;
+   346→        eng.lives = 0;
+   347→        eng.failed = true;
+   348→        audio.sfxDeath();
+   349→      }
+   350→
+   351→      // Render — keep canvas internal size in sync with the current view.
+   352→      const v = viewRef.current;
+   353→      if (canvas.width !== v.w || canvas.height !== v.h) {
+   354→        canvas.width = v.w;
+   355→        canvas.height = v.h;
+   356→        ctx.imageSmoothingEnabled = false;
+   357→        setViewport(eng, v.w, v.h);
+   358→      }
+   359→      const timeLeft = Math.max(0, eng.level.timeLimit - eng.levelTime);
+   360→      render(ctx, eng, v.w, v.h, settingsRef.current.playerColor, timeLeft, settingsRef.current.showHitboxes);
+   361→
+   362→      rafRef.current = requestAnimationFrame(loop);
+   363→    };
+   364→
+   365→    lastTimeRef.current = performance.now();
+   366→    rafRef.current = requestAnimationFrame(loop);
+   367→    return () => {
+   368→      if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+   369→    };
+   370→  }, []);
+   371→
+   372→  // ---------- Keyboard input ----------
+   373→  useEffect(() => {
+   374→    const keydown = (e: KeyboardEvent) => {
+   375→      const k = e.key.toLowerCase();
+   376→      const input = inputRef.current;
+   377→      let handled = true;
+   378→      switch (k) {
+   379→        case 'arrowleft':
+   380→        case 'a':
+   381→          input.left = true; break;
+   382→        case 'arrowright':
+   383→        case 'd':
+   384→          input.right = true; break;
+   385→        case 'arrowup':
+   386→        case 'w':
+   387→          input.up = true;
+   388→          if (!input.jump) input.jumpPressed = true;
+   389→          input.jump = true;
+   390→          break;
+   391→        case 'arrowdown':
+   392→        case 's':
+   393→          input.down = true; break;
+   394→        case ' ':
+   395→          if (!input.jump) input.jumpPressed = true;
+   396→          input.jump = true;
+   397→          break;
+   398→        case 'shift':
+   399→          input.sprint = true; break;
+   400→        case 'escape':
+   401→        case 'p':
+   402→          togglePause(); break;
+   403→        case 'f':
+   404→          // F = toggle fullscreen (also Ctrl/Cmd+F for browser find is preserved
+   405→          // when used with the modifier; plain F triggers fullscreen).
+   406→          if (!e.ctrlKey && !e.metaKey) toggleFullscreen();
+   407→          break;
+   408→        // Cheat codes (Ctrl+Shift+key)
+   409→        case '0':
+   410→          if (e.ctrlKey && e.shiftKey && engineRef.current) {
+   411→            cheatSkipLevel(engineRef.current, cbRef.current);
+   412→          }
+   413→          break;
+   414→        case 'g':
+   415→          if (e.ctrlKey && e.shiftKey && engineRef.current) {
+   416→            cheatGodMode(engineRef.current, 30);
+   417→          }
+   418→          break;
+   419→        case 'l':
+   420→          if (e.ctrlKey && e.shiftKey && engineRef.current) {
+   421→            cheatAddLives(engineRef.current, 5);
+   422→          }
+   423→          break;
+   424→        case 'c':
+   425→          if (e.ctrlKey && e.shiftKey && engineRef.current) {
+   426→            cheatAddCoins(engineRef.current, 100);
+   427→          }
+   428→          break;
+   429→        default:
+   430→          handled = false;
+   431→      }
+   432→      if (handled) e.preventDefault();
+   433→    };
+   434→    const keyup = (e: KeyboardEvent) => {
+   435→      const k = e.key.toLowerCase();
+   436→      const input = inputRef.current;
+   437→      switch (k) {
+   438→        case 'arrowleft':
+   439→        case 'a':
+   440→          input.left = false; break;
+   441→        case 'arrowright':
+   442→        case 'd':
+   443→          input.right = false; break;
+   444→        case 'arrowup':
+   445→        case 'w':
+   446→          input.up = false;
+   447→          input.jump = false; break;
+   448→        case ' ':
+   449→          input.jump = false; break;
+   450→        case 'arrowdown':
+   451→        case 's':
+   452→          input.down = false; break;
+   453→        case 'shift':
+   454→          input.sprint = false; break;
+   455→      }
+   456→    };
+   457→    window.addEventListener('keydown', keydown);
+   458→    window.addEventListener('keyup', keyup);
+   459→    return () => {
+   460→      window.removeEventListener('keydown', keydown);
+   461→      window.removeEventListener('keyup', keyup);
+   462→    };
+   463→    // eslint-disable-next-line react-hooks/exhaustive-deps
+   464→  }, []);
+   465→
+   466→  function togglePause() {
+   467→    pausedRef.current = !pausedRef.current;
+   468→    setPaused(pausedRef.current);
+   469→    if (pausedRef.current) {
+   470→      audio.stopMusic();
+   471→    } else if (settingsRef.current.musicOn) {
+   472→      audio.startMusic('game');
+   473→    }
+   474→  }
+   475→
+   476→  function handleResume() {
+   477→    pausedRef.current = false;
+   478→    setPaused(false);
+   479→    if (settingsRef.current.musicOn) audio.startMusic('game');
+   480→  }
+   481→
+   482→  function handleRestart() {
+   483→    pausedRef.current = false;
+   484→    setPaused(false);
+   485→    if (engineRef.current) loadLevelRef.current(engineRef.current.level.index);
+   486→  }
+   487→
+   488→  function handleQuit() {
+   489→    audio.stopMusic();
+   490→    onExit();
+   491→  }
+   492→
+   493→  // Touch / mobile controls
+   494→  const handleTouchStart = (key: 'left' | 'right' | 'jump') => (e: React.TouchEvent | React.MouseEvent) => {
+   495→    e.preventDefault();
+   496→    const input = inputRef.current;
+   497→    if (key === 'jump') {
+   498→      if (!input.jump) input.jumpPressed = true;
+   499→      input.jump = true;
+   500→    } else {
+   501→      input[key] = true;
+   502→    }
+   503→  };
+   504→  const handleTouchEnd = (key: 'left' | 'right' | 'jump') => (e: React.TouchEvent | React.MouseEvent) => {
+   505→    e.preventDefault();
+   506→    const input = inputRef.current;
+   507→    if (key === 'jump') input.jump = false;
+   508→    else input[key] = false;
+   509→  };
+   510→
+   511→  // Compute layout-dependent styles for the canvas wrapper.
+   512→  // - Desktop: 16:9, as large as possible without overflowing (constrained by both vw and vh)
+   513→  // - Mobile portrait: 3:4, fits below the toolbar, leaves room for touch controls below
+   514→  // - Mobile landscape: 16:9, fits viewport height, touch controls overlay on bottom corners
+   515→  // - Fullscreen: always fill the screen
+   516→  const isLand = view.layout !== 'mobile-portrait';
+   517→  const aspectCss = isLand ? '16 / 9' : '3 / 4';
+   518→
+   519→  // Calculate the wrapper's max width so the canvas (with the chosen aspect) fits within
+   520→  // the available viewport height (after subtracting toolbar + touch controls + padding).
+   521→  const toolbarH = isFullscreen ? 0 : 44;  // top toolbar
+   522→  const touchH = view.isTouch && !isFullscreen
+   523→    ? (view.layout === 'mobile-landscape' ? 0 : 88)  // landscape overlays; portrait reserves space
+   524→    : 0;
+   525→  const availH = window.innerHeight - toolbarH - touchH - 24;  // padding/borders
+   526→  const maxWidthByHeight = isLand ? availH * (16 / 9) : availH * (3 / 4);
+   527→  const wrapperMaxWidth = isFullscreen
+   528→    ? '100vw'
+   529→    : `min(96vw, ${Math.floor(maxWidthByHeight)}px)`;
+   530→
+   531→  return (
+   532→    <div className="trap-quest-game" style={{
+   533→      display: 'flex', flexDirection: 'column', alignItems: 'center',
+   534→      gap: 6, padding: isFullscreen ? 0 : 8, width: '100%',
+   535→      minHeight: '100vh', boxSizing: 'border-box',
+   536→      background: isFullscreen ? '#000' : undefined,
+   537→    }}>
+   538→      {/* ---- Top toolbar (always visible, on every device) ---- */}
+   539→      {!isFullscreen && (
+   540→        <div style={{
+   541→          display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+   542→          width: '100%', maxWidth: wrapperMaxWidth,
+   543→          gap: 8, padding: '4px 0',
+   544→        }}>
+   545→          <div style={{
+   546→            color: '#ffe066',
+   547→            fontFamily: '"Press Start 2P", "Courier New", monospace',
+   548→            fontSize: 11,
+   549→            textOverflow: 'ellipsis', overflow: 'hidden', whiteSpace: 'nowrap',
+   550→            flex: '1 1 auto',
+   551→          }}>
+   552→            LEVEL {String(levelIdx + 1).padStart(2, '0')} / 99 — {levelName}
+   553→          </div>
+   554→          <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+   555→            <button onClick={togglePause} style={toolbarBtnStyle} aria-label="Pause" title="Pause (P)">⏸</button>
+   556→            <button onClick={handleRestart} style={toolbarBtnStyle} aria-label="Neustart" title="Neustart">↻</button>
+   557→            <button onClick={handleQuit} style={{ ...toolbarBtnStyle, background: '#4a2030' }} aria-label="Menü" title="Zum Menü">⏏</button>
+   558→            <button onClick={toggleFullscreen} style={toolbarBtnStyle} aria-label="Vollbild" title="Vollbild (F)">⛶</button>
+   559→          </div>
+   560→        </div>
+   561→      )}
+   562→
+   563→      {/* ---- Canvas wrapper ---- */}
+   564→      <div style={{
+   565→        position: 'relative',
+   566→        width: '100%',
+   567→        maxWidth: wrapperMaxWidth,
+   568→        aspectRatio: aspectCss,
+   569→        maxHeight: isFullscreen ? '100vh' : (isLand ? 'calc(100vh - 60px)' : 'calc(100vh - 150px)'),
+   570→      }}>
+   571→        <canvas
+   572→          ref={canvasRef}
+   573→          width={view.w}
+   574→          height={view.h}
+   575→          style={{
+   576→            width: '100%',
+   577→            height: '100%',
+   578→            imageRendering: 'pixelated',
+   579→            border: isFullscreen ? 'none' : '4px solid #ffe066',
+   580→            boxShadow: isFullscreen ? 'none' : '0 0 0 4px #1a0d2e, 0 0 24px rgba(255,224,102,0.4)',
+   581→            background: '#000',
+   582→            display: 'block',
+   583→          }}
+   584→        />
+   585→
+   586→        {/* Fullscreen exit button (only when in fullscreen) */}
+   587→        {isFullscreen && (
+   588→          <button
+   589→            onClick={toggleFullscreen}
+   590→            style={{
+   591→              position: 'absolute', top: 8, right: 8,
+   592→              ...toolbarBtnStyle, background: 'rgba(0,0,0,0.6)',
+   593→              zIndex: 20,
+   594→            }}
+   595→            aria-label="Vollbild beenden"
+   596→            title="Vollbild beenden (Esc)"
+   597→          >⛶</button>
+   598→        )}
+   599→
+   600→        {/* Hint bubble */}
+   601→        {showHint && (
+   602→          <div style={{
+   603→            position: 'absolute', top: '10%', left: '50%',
+   604→            transform: 'translateX(-50%)',
+   605→            background: 'rgba(0,0,0,0.85)',
+   606→            border: '2px solid #ffe066',
+   607→            color: '#ffe066',
+   608→            padding: '8px 16px',
+   609→            fontFamily: '"Courier New", monospace',
+   610→            fontSize: 13,
+   611→            borderRadius: 4,
+   612→            textAlign: 'center',
+   613→            maxWidth: '90%',
+   614→            pointerEvents: 'none',
+   615→            zIndex: 5,
+   616→          }}>
+   617→            💡 {showHint}
+   618→          </div>
+   619→        )}
+   620→
+   621→        {/* Pause overlay */}
+   622→        {paused && (
+   623→          <div style={{
+   624→            position: 'absolute', inset: 0,
+   625→            background: 'rgba(0,0,0,0.88)',
+   626→            display: 'flex', flexDirection: 'column',
+   627→            alignItems: 'center', justifyContent: 'center',
+   628→            gap: 16, zIndex: 10,
+   629→          }}>
+   630→            <h2 style={{
+   631→              color: '#ffe066', fontFamily: '"Press Start 2P", "Courier New", monospace',
+   632→              fontSize: 'min(32px, 4vw)', margin: 0, textShadow: '3px 3px 0 #1a0d2e',
+   633→            }}>
+   634→              PAUSE
+   635→            </h2>
+   636→            <button onClick={handleResume} style={pauseBtnStyle}>▶ WEITER</button>
+   637→            <button onClick={handleRestart} style={pauseBtnStyle}>↻ NEUSTART</button>
+   638→            <button onClick={handleQuit} style={{ ...pauseBtnStyle, background: '#aa3344', color: '#fff' }}>
+   639→              ⏏ MENÜ
+   640→            </button>
+   641→            <div style={{ color: '#aaa', fontFamily: '"Courier New", monospace', fontSize: 11, textAlign: 'center', marginTop: 8 }}>
+   642→              <div>Steuerung: ← → bewegen, ↑ / Leertaste Springen</div>
+   643→              <div>Shift = Rennen, P / Esc = Pause, F = Vollbild</div>
+   644→              <div style={{ marginTop: 4, color: '#666' }}>
+   645→                Cheats: Strg+Shift+0 (Skip), +G (Gott), +L (Leben), +C (Coins)
+   646→              </div>
+   647→            </div>
+   648→          </div>
+   649→        )}
+   650→      </div>
+   651→
+   652→      {/* ---- Touch controls (only on touch devices) ---- */}
+   653→      {view.isTouch && !isFullscreen && (
+   654→        <div
+   655→          className="touch-controls"
+   656→          style={{
+   657→            position: view.layout === 'mobile-landscape' ? 'absolute' : 'static',
+   658→            bottom: view.layout === 'mobile-landscape' ? 8 : undefined,
+   659→            left: view.layout === 'mobile-landscape' ? 8 : undefined,
+   660→            right: view.layout === 'mobile-landscape' ? 8 : undefined,
+   661→            display: 'flex', justifyContent: 'space-between',
+   662→            width: '100%', maxWidth: wrapperMaxWidth,
+   663→            gap: 8, marginTop: 4,
+   664→            pointerEvents: 'none',  // container doesn't block; children re-enable
+   665→          }}
+   666→        >
+   667→          <div style={{ display: 'flex', gap: 8, pointerEvents: 'auto' }}>
+   668→            <button
+   669→              onTouchStart={handleTouchStart('left')}
+   670→              onTouchEnd={handleTouchEnd('left')}
+   671→              onMouseDown={handleTouchStart('left')}
+   672→              onMouseUp={handleTouchEnd('left')}
+   673→              onMouseLeave={handleTouchEnd('left')}
+   674→              style={touchBtnStyle}
+   675→              aria-label="Links"
+   676→            >◀</button>
+   677→            <button
+   678→              onTouchStart={handleTouchStart('right')}
+   679→              onTouchEnd={handleTouchEnd('right')}
+   680→              onMouseDown={handleTouchStart('right')}
+   681→              onMouseUp={handleTouchEnd('right')}
+   682→              onMouseLeave={handleTouchEnd('right')}
+   683→              style={touchBtnStyle}
+   684→              aria-label="Rechts"
+   685→            >▶</button>
+   686→          </div>
+   687→          <div style={{ display: 'flex', gap: 8, pointerEvents: 'auto' }}>
+   688→            <button
+   689→              onTouchStart={handleTouchStart('jump')}
+   690→              onTouchEnd={handleTouchEnd('jump')}
+   691→              onMouseDown={handleTouchStart('jump')}
+   692→              onMouseUp={handleTouchEnd('jump')}
+   693→              onMouseLeave={handleTouchEnd('jump')}
+   694→              style={{ ...touchBtnStyle, background: '#33aa55', color: '#fff' }}
+   695→              aria-label="Springen"
+   696→            >↑</button>
+   697→          </div>
+   698→        </div>
+   699→      )}
+   700→    </div>
+   701→  );
+   702→}
+   703→
+   704→const toolbarBtnStyle: React.CSSProperties = {
+   705→  width: 36,
+   706→  height: 36,
+   707→  minWidth: 36,
+   708→  padding: 0,
+   709→  fontSize: 18,
+   710→  background: '#1a0d2e',
+   711→  color: '#ffe066',
+   712→  border: '2px solid #ffe066',
+   713→  borderRadius: 6,
+   714→  cursor: 'pointer',
+   715→  userSelect: 'none',
+   716→  WebkitUserSelect: 'none',
+   717→  display: 'flex', alignItems: 'center', justifyContent: 'center',
+   718→};
+   719→
+   720→const pauseBtnStyle: React.CSSProperties = {
+   721→  fontFamily: '"Press Start 2P", "Courier New", monospace',
+   722→  fontSize: 14,
+   723→  padding: '10px 20px',
+   724→  background: '#334466',
+   725→  color: '#fff',
+   726→  border: '3px solid #ffe066',
+   727→  cursor: 'pointer',
+   728→  letterSpacing: 1,
+   729→  minWidth: 180,
+   730→};
+   731→
+   732→const touchBtnStyle: React.CSSProperties = {
+   733→  width: 72,
+   734→  height: 72,
+   735→  fontSize: 26,
+   736→  background: '#1a0d2e',
+   737→  color: '#ffe066',
+   738→  border: '3px solid #ffe066',
+   739→  borderRadius: 8,
+   740→  cursor: 'pointer',
+   741→  userSelect: 'none',
+   742→  WebkitUserSelect: 'none',
+   743→  touchAction: 'manipulation',
+   744→};
+   745→

@@ -1,0 +1,188 @@
+# ===========================================================================
+# Trap Quest — Steam Build Pipeline
+# ===========================================================================
+# Builds a Steam-ready Windows .exe with the `steam` feature flag enabled.
+#
+# PREREQUISITES (one-time setup):
+#   1. Download the Steamworks SDK from https://partner.steamgames.com/
+#      (you need a Steamworks partner account)
+#   2. Put the SDK contents (the "sdk" folder) into a private repo or
+#      upload it as a repo Actions secret ZIP.
+#   3. Set these repository secrets:
+#      - STEAM_SDK_ZIP   Base64-encoded ZIP of the Steamworks SDK "sdk/" folder
+#      - STEAM_APP_ID    Your Steam App ID (numeric)
+#   4. Configure achievements in your Steamworks partner dashboard with these
+#      API IDs (see src/lib/steam/bridge.ts → STEAM_ACHIEVEMENT_MAP):
+#        ACH_FIRST_LEVEL, ACH_LEVEL_10, ACH_LEVEL_25, ACH_LEVEL_50,
+#        ACH_LEVEL_75, ACH_LEVEL_99, ACH_SPEED_RUN, ACH_BOSS_REACHED,
+#        ACH_BOSS_TIER_5, ACH_BOSS_TIER_9, ACH_HUNTER_FIRST, ACH_HUNTER_CAUGHT,
+#        ACH_HUNTER_ESCAPE, ACH_HUNTER_SURVIVOR, ACH_COINS_100, ACH_COINS_500,
+#        ACH_COIN_BANK_300, ACH_GEMS_50, ACH_POWERUPS_10, ACH_SHIELD_SAVE,
+#        ACH_SKIN_EQUIPPED, ACH_COMPLETE_NORMAL, ACH_COMPLETE_HARD,
+#        ACH_COMPLETE_INSANE
+#   5. To upload builds to Steam directly from CI, also set:
+#      - STEAM_USERNAME   Steamworks builder account username
+#      - STEAM_PASSWORD   Steamworks builder account password
+#      - STEAM_CONFIG_VDF Steamworks SDK config VDF (base64-encoded)
+# ===========================================================================
+
+name: Build Steam (Windows)
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_mode:
+        description: 'Build mode (release or debug)'
+        required: true
+        default: 'release'
+        type: choice
+        options: ['release', 'debug']
+      upload_to_steam:
+        description: 'Upload build to Steam (requires Steam secrets)'
+        required: false
+        default: false
+        type: boolean
+
+jobs:
+  build-steam-windows:
+    runs-on: windows-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Rust build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src-tauri/target
+          key: ${{ runner.os }}-cargo-steam-${{ hashFiles('src-tauri/Cargo.toml') }}
+          restore-keys: ${{ runner.os }}-cargo-steam-
+
+      - name: Cache Bun node_modules
+        uses: actions/cache@v4
+        with:
+          path: node_modules
+          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock', 'package.json') }}
+          restore-keys: ${{ runner.os }}-bun-
+
+      - name: Install JS dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build static frontend
+        run: bun run build:static
+        env:
+          NEXT_TELEMETRY_DISABLED: '1'
+
+      - name: Unpack Steamworks SDK
+        shell: pwsh
+        run: |
+          if (-not $env:STEAM_SDK_ZIP) {
+            Write-Error "STEAM_SDK_ZIP secret is not set. Add the base64-encoded ZIP of the Steamworks SDK 'sdk' folder as a repo secret.";
+            exit 1;
+          }
+          $bytes = [Convert]::FromBase64String($env:STEAM_SDK_ZIP)
+          [IO.File]::WriteAllBytes("steam_sdk.zip", $bytes)
+          Expand-Archive -Path steam_sdk.zip -DestinationPath src-tauri/steam_sdk -Force
+          # Copy steam_api64.lib + steam_api64.dll into src-tauri/lib/
+          New-Item -ItemType Directory -Force -Path src-tauri/lib | Out-Null
+          Copy-Item src-tauri/steam_sdk/sdk/redistributable_bin/win64/steam_api64.dll src-tauri/lib/
+          # The .lib is needed for linking
+          Copy-Item src-tauri/steam_sdk/sdk/lib/public/win64/steam_api64.lib src-tauri/lib/ 2>$null
+          Write-Host "Steam SDK unpacked to src-tauri/lib/"
+        env:
+          STEAM_SDK_ZIP: ${{ secrets.STEAM_SDK_ZIP }}
+
+      - name: Write steam_appid.txt
+        shell: pwsh
+        run: |
+          if (-not $env:STEAM_APP_ID) {
+            Write-Error "STEAM_APP_ID secret is not set.";
+            exit 1;
+          }
+          Set-Content -Path src-tauri/steam_appid.txt -Value $env:STEAM_APP_ID -NoNewline
+        env:
+          STEAM_APP_ID: ${{ secrets.STEAM_APP_ID }}
+
+      - name: Build Tauri app with Steam (release)
+        if: inputs.build_mode == 'release'
+        shell: pwsh
+        run: bun run tauri:build:steam
+        env:
+          STEAM_APP_ID: ${{ secrets.STEAM_APP_ID }}
+
+      - name: Build Tauri app with Steam (debug)
+        if: inputs.build_mode == 'debug'
+        shell: pwsh
+        run: bun run tauri:build:steam -- --debug
+        env:
+          STEAM_APP_ID: ${{ secrets.STEAM_APP_ID }}
+
+      - name: Stage build output for Steam upload
+        if: inputs.upload_to_steam
+        shell: pwsh
+        run: |
+          $stage = "steam-build-stage"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item src-tauri/target/release/trap-quest.exe $stage/
+          Copy-Item src-tauri/lib/steam_api64.dll $stage/
+          Copy-Item -Recurse src-tauri/target/release/bundle/nsis/*.exe $stage/ 2>$null
+          # Write a build manifest for SteamPipe
+          @"
+          "build"
+          {
+            "desc" "Trap Quest Windows build ${{ github.sha }}"
+            "preview" "0"
+            "local" ""
+            "depots"
+            {
+              "4810001" "trap-quest-depot-windows.vdf"
+            }
+          }
+          "@ | Set-Content -Path "$stage/build.vdf" -Encoding UTF8
+
+      - name: Upload to Steam via SteamPipe
+        if: inputs.upload_to_steam
+        shell: pwsh
+        run: |
+          if (-not $env:STEAM_USERNAME -or -not $env:STEAM_CONFIG_VDF) {
+            Write-Error "STEAM_USERNAME / STEAM_CONFIG_VDF secrets not set.";
+            exit 1;
+          }
+          $cfg = [Convert]::FromBase64String($env:STEAM_CONFIG_VDF)
+          [IO.File]::WriteAllBytes("config.vdf", $cfg)
+          $sdk = "src-tauri/steam_sdk/sdk/tools/ContentBuilder/builder"
+          & "$sdk/steamcmd.exe" `
+            +login $env:STEAM_USERNAME `
+            +run_app_build `
+            $(Get-Location)/steam-build-stage/build.vdf `
+            +quit
+        env:
+          STEAM_USERNAME:   ${{ secrets.STEAM_USERNAME }}
+          STEAM_PASSWORD:   ${{ secrets.STEAM_PASSWORD }}
+          STEAM_CONFIG_VDF: ${{ secrets.STEAM_CONFIG_VDF }}
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: trap-quest-steam-windows-${{ github.sha }}
+          path: |
+            src-tauri/target/release/bundle/msi/*.msi
+            src-tauri/target/release/bundle/nsis/*.exe
+            src-tauri/target/release/trap-quest.exe
+            src-tauri/lib/steam_api64.dll
+          if-no-files-found: warn
+          retention-days: 30

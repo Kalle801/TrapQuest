@@ -1,0 +1,101 @@
+# ===========================================================================
+# Trap Quest — Windows Build Pipeline
+# ===========================================================================
+# Builds a Windows .exe + MSI installer via Tauri 2.
+#
+# Two modes:
+#   1. On every push to main / develop:  builds a debug .exe (fast, no signing)
+#   2. On tag push (v*):                 builds a release .exe + MSI, uploads
+#                                       them as a GitHub Release artifact.
+#
+# To enable Steam integration in the build:
+#   1. Place `steam_api64.dll` from the Steamworks SDK in `src-tauri/lib/`
+#   2. Add a repository secret `STEAM_SDK_DIR` pointing at the unzipped SDK
+#   3. Set the environment variable `BUILD_WITH_STEAM=1` on the build job below
+#   4. Update the `tauri build` line to: `bun run tauri:build:steam`
+# ===========================================================================
+
+name: Build Windows
+
+on:
+  push:
+    branches: [main, develop]
+    tags: ['v*']
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Rust build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src-tauri/target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('src-tauri/Cargo.toml') }}
+          restore-keys: ${{ runner.os }}-cargo-
+
+      - name: Cache Bun node_modules
+        uses: actions/cache@v4
+        with:
+          path: node_modules
+          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock', 'package.json') }}
+          restore-keys: ${{ runner.os }}-bun-
+
+      - name: Install JS dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build static frontend
+        run: bun run build:static
+        env:
+          NEXT_TELEMETRY_DISABLED: '1'
+
+      - name: Build Tauri app (debug)
+        if: github.ref_type != 'tag'
+        run: bun run tauri:build:debug
+
+      - name: Build Tauri app (release)
+        if: github.ref_type == 'tag'
+        run: bun run tauri:build
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: trap-quest-windows-${{ github.sha }}
+          path: |
+            src-tauri/target/release/bundle/msi/*.msi
+            src-tauri/target/release/bundle/nsis/*.exe
+            src-tauri/target/release/trap-quest.exe
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Create GitHub Release
+        if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            src-tauri/target/release/bundle/msi/*.msi
+            src-tauri/target/release/bundle/nsis/*.exe
+            src-tauri/target/release/trap-quest.exe
+          draft: true
+          prerelease: false
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
